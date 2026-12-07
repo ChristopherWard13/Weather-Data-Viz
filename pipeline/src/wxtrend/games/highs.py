@@ -39,7 +39,6 @@ adjusted: they won't match the site's maps, which show the 6-hourly frames.
 
 from __future__ import annotations
 
-import bz2
 import json
 import logging
 import math
@@ -52,7 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from ..config import DEFAULT_CONFIG_DIR, load_config
-from ..fetch import NotPublished, UpstreamMissing, icon_coords, select_idx_messages, select_messages
+from ..fetch import GRID_FILE_RUNS, NotPublished, UpstreamMissing, icon_coords, select_idx_messages, select_messages
 from ..net import retrying_session
 
 log = logging.getLogger(__name__)
@@ -82,8 +81,8 @@ SCHEDULES = {
 }
 
 # Per-file sources' other files (ICON's t2m is the model's own source.variables entry)
-ICON_TMAX = "tmax_2m/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_TMAX_2M"
-ICON_HEIGHT = "hsurf/icon_global_icosahedral_time-invariant_{init:%Y%m%d%H}_HSURF"
+ICON_TMAX = "TMAX_2M"
+ICON_HEIGHT = "HSURF"
 GEM_HEIGHT = "GeopotentialHeight_Sfc"
 
 
@@ -307,7 +306,7 @@ class Source:
         if r.status_code == 404:
             raise NotPublished(f"{tag}: no file at {url}")
         r.raise_for_status()
-        return bz2.decompress(r.content) if url.endswith(".bz2") else r.content
+        return r.content
 
     def message(self, init: datetime, piece: Piece) -> bytes:
         """One piece's GRIB2 message."""
@@ -337,7 +336,7 @@ class Source:
             if piece == GROUND:
                 return self._icon_ground(init, tag)
             part = ICON_TMAX if piece.kind == "max" else dict(model.variables)["t2m"]
-            return self._get_file(model.file_url.format(init=init, fhr=fhr, file=part.format(init=init, fhr=fhr)), tag)
+            return self._get_file(model.file_url.format(init=init, fhr=fhr, file=part), tag)
         if piece.kind == "max":
             raise ValueError("GEM publishes no maximum temperature")
         if piece == GROUND:
@@ -345,12 +344,12 @@ class Source:
         return self._get_file(model.var_url_for("t2m", init, fhr), tag)
 
     def _icon_ground(self, init: datetime, tag: str) -> bytes:
-        """ICON's surface height: a time-invariant file published only with the 00Z runs, whose folder
-        DWD replaces daily; the run's own day's, the next's or the one before's (its grid is checked
-        against the temperatures' when they're interpolated)."""
-        for days in (0, 1, -1):
-            run = init.replace(hour=0) + timedelta(days=days)
-            url = self.product.model.file_url.format(init=run, fhr=0, file=ICON_HEIGHT.format(init=run))
+        """ICON's surface height: a time-invariant file published with every run, as its grid files
+        are, so the run's own, or the one of a run after or before it (its grid is checked against the
+        temperatures' when they're interpolated)."""
+        for hours in GRID_FILE_RUNS:
+            run = init + timedelta(hours=hours)
+            url = self.product.model.file_url.format(init=run, fhr=0, file=ICON_HEIGHT)
             try:
                 return self._get_file(url, tag)
             except NotPublished:

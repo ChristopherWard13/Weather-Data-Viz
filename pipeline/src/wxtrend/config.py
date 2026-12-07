@@ -37,9 +37,9 @@ DTYPES = {"uint8": 255, "uint16": 65535}
 #                   regex. Requests are paced to stay inside NOMADS's rate limit
 #   msc_files       MSC's Datamart (GDPS): one GRIB2 file per variable and hour,
 #                   no index; the model maps each variable to its file
-#   dwd_icon        DWD's open data (ICON): as msc_files, but each file is
-#                   bz2-compressed and on ICON's icosahedral grid, whose cell
-#                   coordinates come from the run's clat/clon files
+#   dwd_icon        DWD's open data (ICON): as msc_files, but each file is on
+#                   ICON's icosahedral grid, whose cell coordinates come from
+#                   the run's clat/clon files
 ADAPTERS = ("herbie", "ecmwf_opendata", "nomads", "msc_files", "dwd_icon")
 SEARCH_ADAPTERS = ("herbie", "nomads")  # fields carry a wgrib2 .idx search regex
 FILE_ADAPTERS = ("msc_files", "dwd_icon")  # one file per variable and hour

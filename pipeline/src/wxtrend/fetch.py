@@ -26,7 +26,7 @@ Five source adapters, chosen by the model's ``source.adapter``:
   covers the step.
 - ``msc_files`` (GDPS) and ``dwd_icon`` (ICON): one file per variable and
   hour, with no index, so each needed file is downloaded whole (about 1-4 MB),
-  several at once; ICON's are bz2-compressed. The file says which variable it
+  several at once. The file says which variable it
   holds (the model's ``source.variables``), and its one message is checked
   against ``catalog.FILE_KEYS``. ICON's grid is unstructured: its cells'
   coordinates come from the run's ``clat``/``clon`` files, read once per grid
@@ -42,7 +42,6 @@ never shared between threads.
 
 from __future__ import annotations
 
-import bz2
 import json
 import logging
 import os
@@ -589,12 +588,12 @@ def file_connections(product: Product) -> int:
 
 
 def _download_file(session, url: str, tag: str) -> bytes:
-    """A whole file, decompressed if it's bz2 (ICON). A 404 is an answer: not retried."""
+    """A whole file. A 404 is an answer: not retried."""
     r = session.get(url, timeout=180)
     if r.status_code == 404:
         raise NotPublished(f"{tag}: no file at {url}")
     r.raise_for_status()
-    return bz2.decompress(r.content) if url.endswith(".bz2") else r.content
+    return r.content
 
 
 def _fetch_files(product: Product, init: datetime, fhr: int, needs: list[Need]):
@@ -700,10 +699,11 @@ def _ll_axes(h) -> tuple[np.ndarray, np.ndarray]:
     return lats, lons
 
 
-# ICON's grid files are republished with every run, in its hour-of-day folder,
-# and DWD replaces a folder a day later (grid files first), while an older run's
-# fields can still be fetched. The grid is the same whichever run publishes it,
-# so try the run's own files, then those of the runs after and before it.
+# ICON's grid files are republished with every run, in the run's own dated
+# folders, and DWD keeps about a day of runs. The grid is the same whichever run
+# publishes it, so try the run's own files, then those of the runs after and
+# before it: under DWD's old layout the grid files went before the run's fields,
+# and under the v1 layout (2026-12) which goes first hasn't been seen.
 GRID_FILE_RUNS = (0, 24, 12, -12)  # hours from the run being fetched
 
 

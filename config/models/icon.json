@@ -4,27 +4,27 @@
   "snowfall": "ICON's own snowfall (grid-scale plus convective), the 6-hour difference of its running totals.",
   "source": {
     "adapter": "dwd_icon",
-    "file_url": "https://opendata.dwd.de/weather/nwp/icon/grib/{init:%H}/{file}.grib2.bz2",
+    "file_url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{file}/r/{init:%Y-%m-%dT%H}%3A00/s/PT{fhr:03d}H00M.grib2",
     "variables": {
-      "t2m": "t_2m/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_T_2M",
-      "d2m": "td_2m/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_TD_2M",
-      "u10": "u_10m/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_U_10M",
-      "v10": "v_10m/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_V_10M",
-      "vmax10": "vmax_10m/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_VMAX_10M",
-      "prmsl": "pmsl/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_PMSL",
-      "tp": "tot_prec/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_TOT_PREC",
-      "snow_gsp": "snow_gsp/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_SNOW_GSP",
-      "snow_con": "snow_con/icon_global_icosahedral_single-level_{init:%Y%m%d%H}_{fhr:03d}_SNOW_CON",
-      "u250": "u/icon_global_icosahedral_pressure-level_{init:%Y%m%d%H}_{fhr:03d}_250_U",
-      "v250": "v/icon_global_icosahedral_pressure-level_{init:%Y%m%d%H}_{fhr:03d}_250_V",
-      "u500": "u/icon_global_icosahedral_pressure-level_{init:%Y%m%d%H}_{fhr:03d}_500_U",
-      "v500": "v/icon_global_icosahedral_pressure-level_{init:%Y%m%d%H}_{fhr:03d}_500_V",
-      "z500": "fi/icon_global_icosahedral_pressure-level_{init:%Y%m%d%H}_{fhr:03d}_500_FI",
-      "t850": "t/icon_global_icosahedral_pressure-level_{init:%Y%m%d%H}_{fhr:03d}_850_T"
+      "t2m": "T_2M",
+      "d2m": "TD_2M",
+      "u10": "U_10M",
+      "v10": "V_10M",
+      "vmax10": "VMAX_10M",
+      "prmsl": "PMSL",
+      "tp": "TOT_PREC",
+      "snow_gsp": "SNOW_GSP",
+      "snow_con": "SNOW_CON",
+      "u250": "U/lvt1/100/lv1/25000",
+      "v250": "V/lvt1/100/lv1/25000",
+      "u500": "U/lvt1/100/lv1/50000",
+      "v500": "V/lvt1/100/lv1/50000",
+      "z500": "FI/lvt1/100/lv1/50000",
+      "t850": "T/lvt1/100/lv1/85000"
     },
     "grid_files": {
-      "clat": "clat/icon_global_icosahedral_time-invariant_{init:%Y%m%d%H}_CLAT",
-      "clon": "clon/icon_global_icosahedral_time-invariant_{init:%Y%m%d%H}_CLON"
+      "clat": "CLAT",
+      "clon": "CLON"
     },
     "max_connections": 24
   },

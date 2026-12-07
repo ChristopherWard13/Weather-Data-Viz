@@ -428,18 +428,26 @@ GEM's global model, GDPS (`gdps`, checked 2026-10-14 on the 2026-10-13 00Z run):
 
 ## DWD open data (ICON) gotchas
 
-ICON (`icon`, checked 2026-10-14 on the 2026-10-13 12Z and 10-14 00Z runs):
+ICON (`icon`, checked 2026-10-14 on the 2026-10-13 12Z and 10-14 00Z runs;
+the file layout rechecked 2026-12-06 on the 2026-12-06 runs):
 
-- **DWD keeps one run per hour of day.** `weather/nwp/icon/grib/{HH}/{var}/`
-  holds only the latest run of that hour, replaced a day later. So there's
-  always exactly one 00Z and one 12Z run, a first backfill fills 2 of the
-  window's 5 runs, a run not fetched within about 24 h is gone, and so is a
-  pinned e2e cycle (the e2e moved to 2026101400 for ICON). `"archive": "full"`
+- **DWD announces changes in its open-data newsletter**
+  ([RSS](https://www.dwd.de/SiteGlobals/Functions/RSSFeed/DE/opendata/opendata_lsb.xml)).
+  It announced the v1 URL scheme below on 2026-09-02 and switched the old
+  `weather/nwp/icon/grib/{HH}/` tree off after 2026-11-30; ICON's job failed
+  from 2026-12-04 until the site moved, and those runs can't be fetched again.
+- **DWD keeps about a day of runs.** Each run has its own dated folder, and
+  on 2026-12-06 the listings held the last four (00, 06, 12 and 18Z). So
+  there's about one 00Z and one 12Z run at a time, a first backfill fills 2 of
+  the window's 5 runs, a run not fetched within about 24 h is gone, and so is
+  a pinned e2e cycle (the e2e moved to 2026101400 for ICON). `"archive": "full"`
   keeps what the site fetched.
-- **One bz2 file per variable and hour:**
-  `icon_global_icosahedral_{single-level|pressure-level}_{YYYYMMDDHH}_{fff}[_{level}]_{VAR}.grib2.bz2`,
-  about 3 MB each, 15 an hour (50 MB). Listings are per variable directory
-  (`u/` and `t/` also hold every model level: some 15,000 files).
+- **One GRIB2 file per variable, level and hour:**
+  `weather/nwp/v1/m/icon/p/{VAR}[/lvt1/100/lv1/{Pa}]/r/{YYYY-MM-DD}T{HH}%3A00/s/PT{fff}H00M.grib2`
+  (500 mb is `lv1/50000`), about 3 MB each (CCSDS-packed; no bz2 since the
+  move), 15 an hour (50 MB). The time-invariant `CLAT`, `CLON` and `HSURF`
+  are `PT000H00M` in every run. A listing is one variable and level's run, so
+  a cycle's completeness check reads 15.
 - **Unstructured grid:** 2,949,120 cells (R03B07). The run's `clat`/`clon`
   (time-invariant files, in degrees) give their centres, and every message
   carries its grid's `uuidOfHGrid`. `fetch.icon_coords` reads them once per

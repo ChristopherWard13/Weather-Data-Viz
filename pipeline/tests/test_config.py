@@ -307,14 +307,12 @@ def test_gdps_and_icon_products():
         "https://dd.weather.gc.ca/20261013/WXO-DD/model_gdps/15km/12/006/"
         "20261013T12Z_MSC_GDPS_Precip-Accum6h_Sfc_LatLon0.15_PT006H.grib2")
     assert icon.model.var_url_for("z500", init, 180) == (
-        "https://opendata.dwd.de/weather/nwp/icon/grib/12/fi/"
-        "icon_global_icosahedral_pressure-level_2026101312_180_500_FI.grib2.bz2")
+        "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/FI/lvt1/100/lv1/50000/r/2026-10-13T12%3A00/s/PT180H00M.grib2")
     assert icon.model.grid_url_for("clon", init) == (
-        "https://opendata.dwd.de/weather/nwp/icon/grib/12/clon/"
-        "icon_global_icosahedral_time-invariant_2026101312_CLON.grib2.bz2")
+        "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/CLON/r/2026-10-13T12%3A00/s/PT000H00M.grib2")
     # No index: the first variable's file (2 m temperature, there every hour) stands in
     assert gdps.model.index_url_for(init, 0).endswith("_AirTemp_AGL-2m_LatLon0.15_PT000H.grib2")
-    assert icon.model.index_url_for(init, 0).endswith("/t_2m/icon_global_icosahedral_single-level_2026101312_000_T_2M.grib2.bz2")
+    assert icon.model.index_url_for(init, 0).endswith("/T_2M/r/2026-10-13T12%3A00/s/PT000H00M.grib2")
 
 
 @pytest.mark.parametrize(

@@ -176,14 +176,14 @@ def test_per_file_hours_need_every_file_the_hours_fields_read():
     assert len(idx_urls(gdps, init, 0)) == 12 and len(idx_urls(gdps, init, 6)) == 17
     assert not any("Accum6h" in n for n in names(idx_urls(gdps, init, 0)))
     assert len(idx_urls(icon, init, 0)) == 11 and len(idx_urls(icon, init, 6)) == 15
-    assert "icon_global_icosahedral_single-level_2026101312_006_VMAX_10M.grib2.bz2" in names(idx_urls(icon, init, 6))
-    assert all("_000_" not in u for u in idx_urls(icon, init, 6))  # the f-6 totals are hour 0's own files
+    assert "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/VMAX_10M/r/2026-10-13T12%3A00/s/PT006H00M.grib2" in idx_urls(icon, init, 6)
+    assert all("/PT000H00M." not in u for u in idx_urls(icon, init, 6))  # the f-6 totals are hour 0's own files
 
 
 def test_per_file_completeness_reads_one_listing_per_directory(monkeypatch):
     cfg = load_config()
     gdps, icon = cfg.product("gdps"), cfg.product("icon")
-    for product, folders in ((gdps, 41), (icon, 13)):  # GDPS: a folder an hour; ICON: a folder a variable
+    for product, folders in ((gdps, 41), (icon, 15)):  # GDPS: a folder an hour; ICON: one per variable and level
         init = utc(2026, 10, 13, 12)
         posted = {u for f in product.fetch_hours for u in idx_urls(product, init, f)}
         exists, fake = _listing_exists(monkeypatch, posted)
@@ -197,12 +197,12 @@ def test_per_file_completeness_reads_one_listing_per_directory(monkeypatch):
 @pytest.mark.parametrize("line", [
     # MSC's Datamart (Apache) and DWD (nginx) list files with lower-case links
     '<img src="/icons/unknown.gif" alt="[   ]"> <a href="{n}">{n}</a> 2026-10-13 03:49  1.2M  ',
-    '<a href="{n}">icon_global_icosahedral_single-level_2026101312..&gt;</a> 13-Oct-2026 14:39:48   3337945',
+    '<a href="{n}">{n}</a>                                    06-Dec-2026 14:41:35             3312462',
 ])
 def test_listings_in_msc_and_dwd_formats(monkeypatch, line):
     import wxtrend.cycles as cycles
 
-    name = "icon_global_icosahedral_single-level_2026101312_000_T_2M.grib2.bz2"
+    name = "PT000H00M.grib2"
 
     class R:
         status_code = 200
@@ -210,5 +210,6 @@ def test_listings_in_msc_and_dwd_formats(monkeypatch, line):
 
     monkeypatch.setattr(cycles, "paced_session", lambda rpm: type("S", (), {"get": lambda self, url, timeout=None: R()})())
     exists = listing_exists_fn(600)
-    assert exists(f"https://opendata.dwd.de/weather/nwp/icon/grib/12/t_2m/{name}")
-    assert not exists("https://opendata.dwd.de/weather/nwp/icon/grib/12/t_2m/other.grib2.bz2")
+    folder = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_2M/r/2026-12-06T12%3A00/s"
+    assert exists(f"{folder}/{name}")
+    assert not exists(f"{folder}/PT001H00M.grib2")
