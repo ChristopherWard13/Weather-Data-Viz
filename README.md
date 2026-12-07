@@ -237,7 +237,7 @@ per hour), and directly from ECMWF's eccodes `.index` for IFS and AIFS (Google C
 14 and 8 MB per hour, including the f−6 running totals that 6-hour precipitation needs). The
 NOMADS products read each file's `.idx`, then every needed message in one multi-range request,
 paced under NOMADS's per-IP limit. GEM and ICON publish one file per variable and hour, which
-are downloaded whole (ICON's bz2-compressed), and each file's message is checked against the WMO
+are downloaded whole, and each file's message is checked against the WMO
 parameter, level, time window (an instant, a 6-hour bucket, a total since T0 or the last hour's
 maximum) and run it should hold. GEFS's 0.5°, GEM's 0.15° and ICON's icosahedral cells are regridded to
 the 0.25° display grid (barycentric weights, cached in `.cache/regrid/`, with ICON's cell
@@ -606,7 +606,7 @@ and the model files into the frontend.
     reads at each hour (ECMWF's f−6 totals, f−3 type, `10fg`/`10fg3`)
   - every source adapter end to end on synthetic GRIB (ECMWF index parsing and byte ranges, Herbie
     with levels merged by cfgrib, GEFS through the regridder, NOMADS's two files per hour and
-    multi-range responses, GEM's whole files on a south-to-north grid, ICON's bz2 files on scattered
+    multi-range responses, GEM's whole files on a south-to-north grid, ICON's files on scattered
     cells with their coordinates read once per grid, and a file holding the wrong variable), backoff
     on `503 SlowDown`, request pacing, and not retrying a 404
   - regridding against analytic fields, from a regular grid and from scattered points: exact for
@@ -704,7 +704,7 @@ Environment and Climate Change Canada, under the
 [ECCC Data Servers End-use Licence](https://eccc-msc.github.io/open-data/licence/readme_en/). Run to
 Run Wx regrids it to the 0.25° display grid and derives wind speed and direction, precipitation type
 and vorticity. The ICON maps are based on data from Deutscher Wetterdienst ([DWD](https://www.dwd.de/)),
-from its [open data server](https://opendata.dwd.de/weather/nwp/icon/), published under
+from its [open data server](https://opendata.dwd.de/weather/nwp/v1/m/icon/), published under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): gridded data reproduced graphically, regridded from ICON's icosahedral grid and re-encoded, with 500 mb heights, wind speed
 and direction, 6-hour precipitation and snowfall, precipitation type and vorticity derived by Run to
 Run Wx. The footer carries both notices; exports credit "Environment and Climate Change Canada" and

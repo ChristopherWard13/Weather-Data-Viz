@@ -992,7 +992,6 @@ ICON_UUID = "a27b8de618c411e4820ab5b098c6a5c0"
 def _icon_server(product, uuid_of_coords: str = ICON_UUID, grid_runs: tuple[int, ...] = (0,),
                  coord_cells: int | None = None) -> FileServer:
     """ICON's files for hours 6 and 12, and its grid files from the runs ``grid_runs`` hours from INIT."""
-    import bz2
     from datetime import timedelta
 
     from .grib import file_message
@@ -1002,7 +1001,7 @@ def _icon_server(product, uuid_of_coords: str = ICON_UUID, grid_runs: tuple[int,
     north = clat >= 45
 
     def f(param, tol, level, values, fhr, uuid=ICON_UUID, cells=clat.size, **kw):
-        return bz2.compress(file_message(param, tol, level, values, step=fhr, uuid=uuid, cells=cells, **kw))
+        return file_message(param, tol, level, values, step=fhr, uuid=uuid, cells=cells, **kw)
 
     def total(param, values, fhr):  # a running total since T0
         return f(param, "surface", None, values, fhr, stat=1, start_step=0)
@@ -1051,7 +1050,11 @@ def _icon_fetch(tmp: Path, fields: list[str], times: int = 1, uuid_of_coords: st
     return out, server.requests, sorted(p.name for p in (tmp / "regrid").iterdir())
 
 
-def test_icon_adapter_decompresses_regrids_cells_and_differences_totals(tmp_path):
+def _icon_grid_file(url: str) -> bool:
+    return "/CLAT/" in url or "/CLON/" in url
+
+
+def test_icon_adapter_regrids_cells_and_differences_totals(tmp_path):
     product = CFG.product("icon")
     out, requests, cached = in_worker(_icon_fetch, tmp_path, [f.id for f in product.fields])
     grid = product.grid
@@ -1078,24 +1081,25 @@ def test_icon_adapter_decompresses_regrids_cells_and_differences_totals(tmp_path
     # The hour's 15 files and the f-6 totals (3), then the grid's coordinates once
     urls = [u for u, _ in requests]
     assert len(urls) == len(set(urls)) == 15 + 3 + 2
-    assert sum("_006_" in u for u in urls) == 3 and sum("time-invariant" in u for u in urls) == 2
+    assert sum("/PT006H00M." in u for u in urls) == 3 and sum(map(_icon_grid_file, urls)) == 2
     assert f"icon-grid-{ICON_UUID}.npz" in cached and any(c.startswith("na025-") for c in cached)
 
 
 def test_icon_coordinates_are_read_once_per_grid(tmp_path):
     _, requests, _ = in_worker(_icon_fetch, tmp_path, ["t2m"], 2)
-    assert sum("time-invariant" in u for u, _ in requests) == 2  # two hours, one grid: clat and clon once
+    assert sum(_icon_grid_file(u) for u, _ in requests) == 2  # two hours, one grid: clat and clon once
     # A new process finds them in the cache beside the regrid weights
     _, requests, _ = in_worker(_icon_fetch, tmp_path, ["t2m"])
-    assert not any("time-invariant" in u for u, _ in requests)
+    assert not any(_icon_grid_file(u) for u, _ in requests)
 
 
-def test_icon_coordinates_come_from_a_later_run_once_dwd_replaced_the_runs_own(tmp_path):
-    # DWD replaces an hour-of-day folder a day later, grid files first: the run 24 h on has them
+def test_icon_coordinates_come_from_a_later_run_once_the_runs_own_are_gone(tmp_path):
+    # DWD keeps about a day of runs; if a run's grid files go first, the run 24 h on has them
     out, requests, _ = in_worker(_icon_fetch, tmp_path, ["t2m"], 1, ICON_UUID, (24,))
     assert out["t2m"]["temp"].shape == (CFG.product("icon").grid.ny, CFG.product("icon").grid.nx)
-    clat = [u for u, _ in requests if u.endswith("_CLAT.grib2.bz2")]
-    assert [u.rsplit("_", 2)[-2] for u in clat] == ["2026100900", "2026101000"]  # its own, gone; then the next day's
+    clat = [u for u, _ in requests if "/CLAT/" in u]
+    assert [u.split("/r/")[1].split("/")[0] for u in clat] == [  # its own, gone; then the next day's
+        "2026-10-09T00%3A00", "2026-10-10T00%3A00"]
 
 
 @pytest.mark.parametrize("uuid_of_coords, grid_runs, expected", [
