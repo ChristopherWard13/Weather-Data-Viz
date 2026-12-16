@@ -8,7 +8,8 @@ import { band, extreme, fmtNum, OLDER_STYLE, scaleNote, signClass, statRow, tren
 const tColor = stopsColor(T850_C);
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.floor((b - a) / s) + 1 }, (_, i) => a + i * s);
 
-const ZERO = { value: 0, color: "#1d4ed8", width: 2.2 };
+/** The 0 °C line: dark blue, a little heavier than the isolines, with no casing. */
+const ZERO = { color: "#1e3a8a", width: 1.3 };
 
 export const t850: ViewDef = {
   id: "t850",
@@ -67,7 +68,7 @@ export const t850: ViewDef = {
     }
     if (inp.overlays.has("zero")) {
       const lines = inp.memo(`zero/${run}/${f}`, () => contourLines(smoothForContours(t, grid.nx, grid.ny), grid, [0]));
-      layers.push({ kind: "contours", lines, style: { color: ZERO.color, width: ZERO.width, label: () => `${zero}${q.unit.slice(1)}`, emphasize: ZERO, labelSpacing: 420 } });
+      layers.push({ kind: "contours", lines, style: { color: ZERO.color, width: ZERO.width, label: () => `${zero}${q.unit.slice(1)}`, labelSpacing: 420 } });
     }
 
     if (inp.mode === "fcst") {

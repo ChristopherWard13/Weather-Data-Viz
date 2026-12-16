@@ -119,7 +119,7 @@ export function compass(deg: number): string {
 }
 
 /** Older-run contours: dashed violet, so they read as "the previous forecast". */
-export const OLDER_STYLE = { color: "#6d28d9", width: 1.3, dash: [6, 4], labelColor: "#5b21b6" };
+export const OLDER_STYLE = { color: "#6d28d9", width: 1.2, dash: [6, 4], labelColor: "#5b21b6" };
 
 export function scaleNote(mode: LimitMode, limit: number, unit: string): string {
   return `${mode === "auto" ? "auto scale" : "fixed scale"}, values beyond ±${limit} ${unit} clipped`;

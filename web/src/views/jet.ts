@@ -60,7 +60,7 @@ export const jet: ViewDef = {
     layers.push({
       kind: "contours",
       lines,
-      style: { color: "#000", width: 1.6, label: (v) => String(v) },
+      style: { color: "#000", width: 1.2, label: (v) => String(v) },
       arrows: inp.overlays.has("arrows") && dir ? { dir, grid } : undefined,
     });
     if (inp.overlays.has("barbs") && dir) {
@@ -71,9 +71,9 @@ export const jet: ViewDef = {
     const vmax = extreme(speed, inp, 1);
     if (inp.mode === "fcst") {
       return {
-        raster: { kind: "scalar", values: speed, lut: buildLut(jetColor, 0, 230) },
+        raster: { kind: "scalar", values: speed, lut: buildLut(jetColor, 0, 250) },
         layers,
-        colorbar: { kind: "continuous", color: jetColor, min: 30, max: 230, ticks: [30, 50, 70, 90, 110, 130, 150, 170, 190, 210, 230], extend: "max" },
+        colorbar: { kind: "continuous", color: jetColor, min: 0, max: 240, ticks: [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240], extend: "max" },
         caption: "250 mb wind speed (kt)",
         stats: [statRow("Max |V|", `${vmax.v.toFixed(0)} kt`, vmax)],
         readout: (k) => [

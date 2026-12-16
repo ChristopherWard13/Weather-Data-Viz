@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   binOf, brownGreen, buildLut, lutIndex, PRECIP_DRY, PTYPE_COLORS, qpfBin, QPF_BINS, QPF_TOTAL_BINS, QPF_TOTAL_COLORS, redBlue, rgbaOf,
-  SNOW_BINS, SNOW_COLORS, stopsColor, TEMP_F, tickStep,
+  JET_KT, SNOW_BINS, SNOW_COLORS, stopsColor, T850_C, TEMP_F, tickStep, WIND_KT,
 } from "../src/palettes";
 
 const rgb = (css: string) => css.match(/\d+/g)!.map(Number);
@@ -140,5 +140,57 @@ describe("totals and snowfall palettes (Phase 3.8)", () => {
     expect(binOf(SNOW_BINS, 0.1)).toBe(0);
     expect(binOf(SNOW_BINS, 7.9)).toBe(6);
     expect(binOf(SNOW_BINS, 100)).toBe(SNOW_BINS.length - 1);
+  });
+});
+
+// The 2026-12-15 contrast redesign (web/proto/palettes.html): each floor sits
+// a little under what the palette measured, so a later edit that softens a
+// range fails here.
+describe("temperature and wind palettes (contrast redesign)", () => {
+  /** Weakest ΔE between values `step` apart across [lo, hi], plain and with deuteranopia. */
+  const weakest = (stops: Parameters<typeof stopsColor>[0], lo: number, hi: number, step: number) => {
+    const c = stopsColor(stops);
+    let plain = Infinity, cvd = Infinity;
+    for (let v = lo; v + step <= hi; v += 0.5) {
+      const a = rgb(c(v)), b = rgb(c(v + step));
+      plain = Math.min(plain, deltaE(a, b));
+      cvd = Math.min(cvd, deltaE(deut(a), deut(b)));
+    }
+    return { plain, cvd };
+  };
+  const L = (stops: Parameters<typeof stopsColor>[0], v: number) => lab(rgb(stopsColor(stops)(v)))[0];
+  const step = (stops: Parameters<typeof stopsColor>[0], at: number, sim = (x: number[]) => x) => {
+    const c = stopsColor(stops);
+    return deltaE(sim(rgb(c(at - 1))), sim(rgb(c(at + 1))));
+  };
+
+  it("2 m temperature: near-black ends, freezing the strongest step", () => {
+    expect(L(TEMP_F, -40)).toBeLessThan(12);
+    expect(L(TEMP_F, 120)).toBeLessThan(12);
+    expect(step(TEMP_F, 32)).toBeGreaterThan(step(TEMP_F, 0));
+    expect(step(TEMP_F, 32, deut)).toBeGreaterThan(50);
+    expect(step(TEMP_F, 0, deut)).toBeGreaterThan(40);
+  });
+  it("2 m temperature: every 10 °F below freezing stands apart", () => {
+    const w = weakest(TEMP_F, -40, 31.5, 10);
+    expect(w.plain).toBeGreaterThan(15);
+    expect(w.cvd).toBeGreaterThan(12);
+  });
+  it("850 mb: every 5 °C below 0 °C stands apart", () => {
+    const w = weakest(T850_C, -40, -0.5, 5);
+    expect(w.plain).toBeGreaterThan(12);
+    expect(w.cvd).toBeGreaterThan(10);
+  });
+  it("10 m wind: white only near calm, every 5 kt apart to 60 kt", () => {
+    for (const v of [3, 5, 10, 15]) expect(L(WIND_KT, v)).toBeLessThan(90);
+    const w = weakest(WIND_KT, 0, 60, 5);
+    expect(w.plain).toBeGreaterThan(6);
+    expect(w.cvd).toBeGreaterThan(6);
+  });
+  it("250 mb wind: the slow flow has color, every 10 kt apart from 30 to 220 kt", () => {
+    for (const v of [20, 40, 60]) expect(L(JET_KT, v)).toBeLessThan(90);
+    const w = weakest(JET_KT, 30, 220, 10);
+    expect(w.plain).toBeGreaterThan(5);
+    expect(w.cvd).toBeGreaterThan(3);
   });
 });
