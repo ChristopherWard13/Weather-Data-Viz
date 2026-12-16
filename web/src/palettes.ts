@@ -64,12 +64,20 @@ export const brownGreen = (limit: number): ColorFn => (v) =>
 
 // ---------------------------------------------------------------- sequential
 
-/** 2 m temperature (°F); a sharp blue -> green step marks freezing. */
+/**
+ * 2 m temperature (°F). Freezing is the strongest step, from ice blue to a
+ * darker green. Below it are two ramps, each darker as it gets colder: ice blue
+ * to deep blue down to 0 °F, then a smaller reset to orchid that darkens
+ * through purple to near-black at -40 °F. Above it, green climbs to a saturated
+ * yellow at 60 °F, then orange, red and maroon to near-black at 120 °F, so the
+ * 40s to 80s each get their own hue. Designed in CIELAB lightness and chroma
+ * (web/proto/candidates.ts): about ΔE 21 per 10 °F below freezing, 29 above.
+ */
 export const TEMP_F: Stops = [
-  [-40, "#fde7ff"], [-30, "#e5b5f2"], [-20, "#c47ee0"], [-10, "#9a4fcf"], [0, "#6a39b8"],
-  [10, "#3d3fb0"], [20, "#2a6fd6"], [31.99, "#62b9ec"], [32, "#93d9a8"], [40, "#b9e48b"],
-  [50, "#e3ec7c"], [60, "#fbdf69"], [70, "#f9b44f"], [80, "#f0823c"], [90, "#db4b30"],
-  [100, "#b52032"], [110, "#821540"], [120, "#5a0e3d"],
+  [-40, "#151724"], [-30, "#373691"], [-20, "#794bb7"], [-10, "#b663c6"], [-0.01, "#de89cf"],
+  [0, "#08409f"], [10, "#046aa8"], [20, "#0c99ca"], [31.99, "#5cccec"], [32, "#3b9856"],
+  [40, "#57ae55"], [50, "#a7cf44"], [60, "#f4e22f"], [70, "#ffa854"], [80, "#fa6d34"],
+  [90, "#d73838"], [100, "#a90f36"], [110, "#690b38"], [120, "#1b131a"],
 ];
 
 /** 2 m dew point (°F): dry browns -> moist greens -> tropical blues/purples. */
@@ -79,19 +87,29 @@ export const DEWPT_F: Stops = [
   [75, "#2a5aa8"], [80, "#5a3fb0"],
 ];
 
-/** Surface wind and gust (kt). */
+/**
+ * Surface wind and gust (kt), after Tropical Tidbits' wind shading: white only
+ * under about 2 kt, breezes a cyan-to-teal ramp that darkens to 16 kt, then a
+ * jump to green and on through yellow at 27 kt (31 mph, the generic NWS wind
+ * advisory), orange, red at 35 kt (40 mph, high wind warning), dark red,
+ * purple and pink. Hue changes, not one fade, mark the cores and tongues.
+ */
 export const WIND_KT: Stops = [
-  [0, "#ffffff"], [5, "#e8f3fb"], [10, "#c0def4"], [15, "#86c0ea"], [20, "#4f9fdc"],
-  [25, "#3db381"], [30, "#8fcb40"], [35, "#f2d23a"], [40, "#f6a531"], [50, "#ea5f2a"],
-  [60, "#c9254a"], [70, "#9b1b78"], [80, "#6b1fa3"],
+  [0, "#e6f7f9"], [4, "#92e5eb"], [8, "#44c0d0"], [12, "#1a98b0"], [16, "#067d96"],
+  [20, "#59b458"], [24, "#abd545"], [27, "#f8e532"], [31, "#fc901f"], [35, "#eb4c2f"],
+  [42, "#9b1e25"], [50, "#7a51c2"], [60, "#bb74d8"], [70, "#e8a6e3"], [80, "#f7daf2"],
 ];
 
-/** 850 mb temperature (°C); the same hues as 2 m temperature, with the step at 0 °C. */
+/**
+ * 850 mb temperature (°C): the 2 m colors, with the step at 0 °C and the cold
+ * reset at -20 °C, a round number for arctic air aloft rather than a threshold
+ * (bending smoothly there made -26 and -21 °C look alike).
+ */
 export const T850_C: Stops = [
-  [-40, "#fde7ff"], [-34, "#e5b5f2"], [-28, "#c47ee0"], [-23, "#9a4fcf"], [-18, "#6a39b8"],
-  [-12, "#3d3fb0"], [-7, "#2a6fd6"], [-0.01, "#62b9ec"], [0, "#93d9a8"], [4, "#b9e48b"],
-  [10, "#e3ec7c"], [15, "#fbdf69"], [20, "#f9b44f"], [25, "#f0823c"], [30, "#db4b30"],
-  [35, "#b52032"],
+  [-40, "#151724"], [-35, "#373691"], [-30, "#794bb7"], [-25, "#b663c6"], [-20.01, "#de89cf"],
+  [-20, "#08409f"], [-14, "#046aa8"], [-7, "#0c99ca"], [-0.01, "#5cccec"], [0, "#3b9856"],
+  [4, "#57ae55"], [10, "#a7cf44"], [15, "#f4e22f"], [20, "#ffa854"], [25, "#fa6d34"],
+  [30, "#d73838"], [35, "#a90f36"],
 ];
 
 /**
@@ -114,11 +132,16 @@ export const HGT500_M: Stops = [
   [5580, "#d8ec9f"], [5700, "#fbe08a"], [5820, "#f7a957"], [5940, "#e0603a"], [6000, "#b52032"],
 ];
 
-/** 250 mb wind speed (kt); near-white below 50 kt so the jets stand out. */
+/**
+ * 250 mb wind speed (kt): the surface wind's colors stretched to jet speeds.
+ * Cyan to teal below the jets, so troughs and ridges show in the slower flow,
+ * green as a jet starts at 90 kt, yellow at 120, red at 150, dark red, then
+ * purple and pink in the strongest cores. Round speeds, no thresholds.
+ */
 export const JET_KT: Stops = [
-  [0, "#ffffff"], [50, "#f1f5fb"], [60, "#d5e6f7"], [70, "#a9cdef"], [90, "#5fa3e0"],
-  [110, "#3cb37a"], [130, "#b9d63f"], [150, "#f5c43a"], [170, "#ee7f31"], [190, "#d93a3a"],
-  [210, "#a3226e"], [230, "#6b1fa3"],
+  [0, "#e6f7f9"], [25, "#92e5eb"], [45, "#44c0d0"], [60, "#1a98b0"], [75, "#067d96"],
+  [90, "#4daf56"], [105, "#98d24d"], [120, "#fbe82f"], [135, "#fc901f"], [150, "#eb4c2f"],
+  [170, "#931b22"], [190, "#7957cd"], [210, "#c17ade"], [230, "#ebade7"], [250, "#f7def3"],
 ];
 
 // ---------------------------------------------------------------- precipitation

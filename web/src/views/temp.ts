@@ -15,7 +15,8 @@ const both = (u: Units) => {
 };
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.floor((b - a) / s) + 1 }, (_, i) => a + i * s);
 
-const FREEZE = { value: 32, color: "#1d4ed8", width: 2.2 };
+/** The freezing line: dark blue, a little heavier than the isolines, with no casing. */
+const FREEZE = { color: "#1e3a8a", width: 1.3 };
 
 export const temp: ViewDef = {
   id: "t2m",
@@ -88,7 +89,7 @@ export const temp: ViewDef = {
     }
     if (inp.overlays.has("freeze") && t2m) {
       const lines = inp.memo(`frz/${run}/${f}`, () => contourLines(smoothForContours(t2m, grid.nx, grid.ny), grid, [32]));
-      layers.push({ kind: "contours", lines, style: { color: FREEZE.color, width: FREEZE.width, label: () => `${frz}${q.unit.slice(1)}`, emphasize: FREEZE, labelSpacing: 420 } });
+      layers.push({ kind: "contours", lines, style: { color: FREEZE.color, width: FREEZE.width, label: () => `${frz}${q.unit.slice(1)}`, labelSpacing: 420 } });
     }
 
     const hi = extreme(values, inp, 1), lo = extreme(values, inp, -1);
