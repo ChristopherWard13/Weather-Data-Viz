@@ -113,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="spot: Wx Marks the Spot; measured: Modeled or Measured; station: Station ID (after spot); "
                         "beat: Beat the Models (after station: the verdicts up to the day, the next day's models' "
                         "calls, and the puzzle for the day after)")
-    p.add_argument("--date", help="the day the puzzle is about, YYYY-MM-DD (default: the newest day ended in the Lower 48)")
+    p.add_argument("--date", help="the day the puzzle is about, YYYY-MM-DD (default: the newest day ended in the Lower 48; "
+                                  "for station and beat, the day before it until 10:30Z, when its climate reports are in)")
     p.add_argument("--now", help="pretend the current time is this ISO timestamp (UTC)")
     p.add_argument("--publish", action="store_true", help="also upload it to R2 (the R2_* environment variables)")
     p.add_argument("--replace", action="store_true",
@@ -182,8 +183,17 @@ def cmd_game(args) -> int:
 
     from .games import daily
 
-    newest = daily.default_day(_parse_now(args.now))
-    day = date.fromisoformat(args.date) if args.date else newest
+    now = _parse_now(args.now)
+    newest = daily.default_day(now)
+    if args.date:
+        day = date.fromisoformat(args.date)
+    elif args.game in daily.FROM_REPORTS:
+        day = daily.reports_day(now)
+        if day < newest:
+            log.info("%s's climate reports aren't all out until 10:30Z, when the scheduler's run makes it; "
+                     "this run does %s", newest, day)
+    else:
+        day = newest
     if day > newest:
         log.error("%s hasn't ended everywhere in the Lower 48 yet (the newest day that has is %s)", day, newest)
         return 1

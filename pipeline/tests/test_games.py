@@ -74,6 +74,17 @@ def test_default_day_waits_for_the_day_to_end_in_the_west():
     assert daily.default_day(datetime(2026, 10, 21, 6, 0, tzinfo=timezone.utc)) == date(2026, 10, 19)
 
 
+def test_the_climate_report_games_wait_for_the_west_s_reports():
+    # At 08:11Z on 2026-12-02 the 1st had ended everywhere, but the West's reports for it weren't out
+    early = datetime(2026, 12, 2, 8, 11, tzinfo=timezone.utc)
+    assert daily.default_day(early) == date(2026, 12, 1)
+    assert daily.reports_day(early) == date(2026, 11, 30)
+    assert daily.reports_day(datetime(2026, 12, 2, 10, 29, tzinfo=timezone.utc)) == date(2026, 11, 30)
+    assert daily.reports_day(datetime(2026, 12, 2, 10, 30, tzinfo=timezone.utc)) == date(2026, 12, 1)
+    # Before 08Z both still have the day before
+    assert daily.reports_day(datetime(2026, 12, 3, 5, 0, tzinfo=timezone.utc)) == date(2026, 12, 1)
+
+
 @pytest.mark.parametrize(("lon", "lat", "slack", "state"), [
     (-97.43, 37.65, 0, "KS"),  # Wichita
     (-104.67, 39.86, 0, "CO"),  # Denver

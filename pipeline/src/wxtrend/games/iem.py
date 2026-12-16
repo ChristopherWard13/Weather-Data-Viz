@@ -144,8 +144,9 @@ def fetch_cli(day: date, session: requests.Session | None = None) -> dict[str, d
 
     One request covers every site (about 600 in the Lower 48). Reports keep
     local standard time all year, and give the day's normals, records and
-    departures. A site's report for the day is usually out by 08Z; some come
-    hours later (Knoxville's for 2026-10-22 at 14:37Z).
+    departures. A site's report comes out after its local standard midnight,
+    so the West's are out from 08Z to about 10:30Z (``daily.REPORTS_IN_UTC``);
+    some come hours later (Knoxville's for 2026-10-22 at 14:37Z).
 
     Many sites also send an afternoon report ("as of 5 PM") with the same
     date, and IEM lists it until the day's own report replaces it. Its low,

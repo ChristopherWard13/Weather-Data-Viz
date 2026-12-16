@@ -30,6 +30,9 @@ name: Daily games
 # the Spot is refused when it would change the fields beside a published
 # Station ID (its dry-day round follows the data); "all" remakes both. Station
 # ID also leaves out Beat the Models' cities for the day and the two after.
+# The West's climate reports come out from 08Z to about 10:30Z, so a run before
+# 10:30Z (GitHub started a backup at 08:11Z on 2026-12-02) leaves the new day
+# of Station ID and Beat the Models to the scheduler's first try.
 #
 # Beat the Models (build plan G4), into games/beat/, three steps for the day
 # (each tried even if another fails; the job fails if any did): the verdict

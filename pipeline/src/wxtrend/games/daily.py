@@ -25,9 +25,27 @@ log = logging.getLogger(__name__)
 DAY_ENDS_UTC = timedelta(hours=8)
 
 
+# The day's first try (scheduler/src/games.ts), once the West's climate reports are in: they keep
+# standard time all year, so none is out before 08Z; for 2026-12-01, Station ID's 328 cities had
+# 214 by 08:11Z, 274 by 09Z and 315 by 10:30Z
+REPORTS_IN_UTC = timedelta(hours=10, minutes=30)
+
+# The games made from the NWS climate reports
+FROM_REPORTS = ("station", "beat")
+
+
 def default_day(now: datetime) -> date:
     """The newest day that has ended everywhere in the Lower 48."""
     return (now - DAY_ENDS_UTC).date() - timedelta(days=1)
+
+
+def reports_day(now: datetime) -> date:
+    """The newest day for the games made from the climate reports: ``default_day``'s from 10:30Z,
+    the scheduler's first try, and the day before it until then. GitHub starts the backup crons up
+    to a day late (one at 08:11Z on 2026-12-02, when Station ID failed on the West's missing
+    reports): such a run leaves the new day to the 10:30Z one, and only does what's left of the day
+    before."""
+    return (now - REPORTS_IN_UTC).date() - timedelta(days=1)
 
 
 def make_spot(day: date, area: dict, with_maps: bool = True, config_dir: Path | None = None) -> dict:
