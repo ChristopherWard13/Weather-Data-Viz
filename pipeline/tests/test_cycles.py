@@ -180,6 +180,15 @@ def test_per_file_hours_need_every_file_the_hours_fields_read():
     assert all("/PT000H00M." not in u for u in idx_urls(icon, init, 6))  # the f-6 totals are hour 0's own files
 
 
+def test_hrdps_hours_wait_for_speed_and_direction_files():
+    hrdps, init = load_config().product("hrdps"), utc(2026, 12, 22, 0)
+    assert len(idx_urls(hrdps, init, 0)) == len(idx_urls(hrdps, init, 3)) == 12  # no 6-h amounts yet
+    f009 = idx_urls(hrdps, init, 9)
+    assert len(f009) == 17 and any("_WDIR_ISBL_0500_" in u for u in f009)
+    assert not cycle_is_complete(hrdps, init, hrdps.fetch_hours, lambda u: "_WDIR_AGL-10m_" not in u)
+    assert cycle_is_complete(hrdps, init, hrdps.fetch_hours, lambda u: True)
+
+
 def test_per_file_completeness_reads_one_listing_per_directory(monkeypatch):
     cfg = load_config()
     gdps, icon = cfg.product("gdps"), cfg.product("icon")

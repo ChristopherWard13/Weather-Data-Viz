@@ -54,10 +54,12 @@ def idx_urls(product: Product, init: datetime, fhr: int) -> list[str]:
     """Every file whose existence says the hour is posted: its indexes, or, for per-file
     sources (no index), every file the hour's fields read at that hour."""
     if product.model.adapter in FILE_ADAPTERS:
-        from .catalog import needs_for
+        from .catalog import file_inputs, needs_for
 
         fields = [f.id for f in product.fields_for_hour(fhr)]
-        names = sorted({n.var for n in needs_for(product.model.id, fields, fhr) if n.offset == 0})
+        published = dict(product.model.variables)
+        names = sorted({v for n in needs_for(product.model.id, fields, fhr) if n.offset == 0
+                        for v in file_inputs(n.var, published)})
         return [product.model.var_url_for(v, init, fhr) for v in names]
     return product.model.index_urls_for(init, fhr)
 
