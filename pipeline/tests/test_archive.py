@@ -303,17 +303,34 @@ def test_a_field_list_skips_a_run_with_none_of_its_fields(tmp_path, some):
     assert result.runs_written == [] and archive.ops == []
 
 
-def test_a_refused_write_of_a_field_list_run_fails_without_a_run_json(tmp_path, some, monkeypatch):
+def test_a_refused_copy_of_a_field_list_run_fails_without_a_run_json(tmp_path, some, monkeypatch):
     public, archive, client = buckets()
     ci_pass(some, tmp_path, public, NOW, "run1")
-    name = remote_manifest(public, some)["runs"][-1]["files"]["hgt500"]
-    key = f"gfs/runs/2026100700/{name}"
-    archive.objects[key] = {"Body": b"other bytes", "ContentType": "", "CacheControl": ""}
-    monkeypatch.setattr("wxtrend.archive.absent", lambda archive, keys, pool: keys)  # as if another job wrote it since
-    monkeypatch.setattr("wxtrend.archive.write_once", lambda write, landed: write())
-    with pytest.raises(SyncError, match="bucket lock refused a write"):
+    refuse = archive._refuse_if_locked
+
+    def lock(key, op):  # the lock refuses the copy, and the file isn't there: not a retry of a write that landed
+        if key.startswith("gfs/runs/2026100900/hgt500."):
+            raise ClientError({"Error": {"Code": "ObjectLockedByBucketPolicy", "Message": "protected"}}, op)
+        refuse(key, op)
+
+    monkeypatch.setattr(archive, "_refuse_if_locked", lock)
+    with pytest.raises(SyncError, match="bucket lock refused a write .*ObjectLockedByBucketPolicy.*archiving gfs"):
         archive_product(some, *stores(client, some))
-    assert archive.objects[key]["Body"] == b"other bytes" and "gfs/runs/2026100700/run.json" not in archive.objects
+    assert "gfs/runs/2026100900/run.json" not in archive.objects
+    assert "gfs/runs/2026100818/run.json" in archive.objects  # the runs before it were done
+
+
+@pytest.mark.parametrize("lost", ["gfs/runs/2026100900/hgt500.", "gfs/runs/2026100900/run.json"])
+def test_a_field_list_write_that_landed_unanswered_is_taken_as_done(tmp_path, some, lost):
+    public, archive, client = buckets()
+    ci_pass(some, tmp_path, public, NOW, "run1")
+    archive.lost_answers.add(lost)
+    result = archive_product(some, *stores(client, some))
+    assert "2026100900" in result.runs_written
+    assert writes(archive).count("gfs/runs/2026100900/run.json") == 1
+    files = run_json(archive, some, "2026100900")["run"]["files"]
+    assert set(files) == set(UPPER) and all(f"gfs/runs/2026100900/{n}" in archive.objects for n in files.values())
+    assert archive_product(some, *stores(client, some)).written == []
 
 
 def test_changing_to_a_field_list_keeps_what_the_archive_already_holds(tmp_path, product, some):

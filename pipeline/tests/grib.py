@@ -77,8 +77,10 @@ def file_message(param: tuple[int, int, int], type_of_level: str, level: float |
     """One message as a per-file source publishes it, by WMO parameter (discipline,
     category, number): ``stat`` 1 makes it an accumulation over start_step-step, 2 a
     maximum. On a regular grid scanned south to north from 0°E, as GDPS's is (``res``),
-    or with ``uuid`` on an unstructured grid of ``cells`` points, as ICON's is, or
-    on a rotated lat/lon grid, as HRDPS's is (``rotated``: ecCodes keys over ``ROTATED``). ``run`` is its (dataDate, dataTime); values equal to ``missing`` are left out by a bitmap."""
+    or with ``uuid`` on an unstructured grid of ``cells`` points, as ICON's is, or on
+    a rotated lat/lon grid, as HRDPS's is (``rotated``: ecCodes keys over ``ROTATED``).
+    ``run`` is its (dataDate, dataTime); values equal to ``missing`` are left out by a
+    bitmap."""
     import eccodes
 
     if rotated is not None:
