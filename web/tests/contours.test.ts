@@ -135,6 +135,14 @@ describe("a model that doesn't fill its grid", () => {
     expect(oldContourLines(flat, g, [1000]).length).toBeGreaterThan(0); // what d3 drew
   });
 
+  it("draws nothing in a flat area that sits exactly at a level", () => {
+    for (const id of ["conus005", "hi0025"] as const) {
+      const g = displayGrid(id);
+      const flat = fieldOn(g, (lat, lon) => (insideModel(lat, lon) || id === "hi0025" ? 1016 : NaN));
+      for (const passes of [1, 3, 8]) expect(contourLines(smoothForContours(flat, g, passes), g, [1016]), id).toEqual([]);
+    }
+  });
+
   it("smooths without smearing missing points inward or counting them as 0", () => {
     for (const passes of [1, 3, 8]) {
       const s = smoothForContours(holed, g, passes), full = smoothForContours(whole, g, passes);

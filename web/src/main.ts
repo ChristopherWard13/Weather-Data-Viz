@@ -117,6 +117,8 @@ class App {
   private memo = new Memo();
   /** The sidebar's fields: those some configured model outputs. */
   private items = offeredItems();
+  /** The model the bar last scrolled to. */
+  private revealed = "";
   private token = 0;
   /** The newest render drawn: a scrub draws frames as they arrive, but never an older one over a newer. */
   private drawn = 0;
@@ -525,6 +527,22 @@ class App {
         return b;
       }),
     );
+  }
+
+  /**
+   * Scroll the model bar (not the page) to a newly chosen regional model: they sit
+   * past the globals, off a phone's screen. Once per choice, so it never fights a
+   * visitor scrolling the bar.
+   */
+  private revealChip(): void {
+    if (this.revealed === this.state.product) return;
+    this.revealed = this.state.product;
+    if (this.cfg.grid === "na025") return;
+    const bar = $("modelbar"), chip = bar.querySelector<HTMLElement>(`.mchip[data-value="${this.state.product}"]`);
+    if (!chip) return;
+    const a = bar.getBoundingClientRect(), b = chip.getBoundingClientRect(), pad = 24;
+    if (b.right > a.right) bar.scrollLeft += b.right - a.right + pad;
+    else if (b.left < a.left) bar.scrollLeft -= a.left - b.left + pad;
   }
 
   /** Each chip's run label ("12Z", or "Sun 12Z" from another day) and whether its next run is late. */
@@ -1278,6 +1296,7 @@ class App {
       group.hidden = !any;
     }
     setPressed($("modelbar"), s.product);
+    this.revealChip();
     const hidden = new Map<string, string[]>();
     for (const o of offers) if (o.why) hidden.set(o.why, [...(hidden.get(o.why) ?? []), o.name]);
     $("model-note").textContent = hidden.size

@@ -632,6 +632,22 @@ test("ECMWF ENS mean: 500 mb without vorticity, a jet without direction, and wha
   expect(errors).toEqual([]);
 });
 
+// Until a model in the bar outputs reflectivity. At the regionals' launch, replace this.
+test("simulated radar isn't offered while no model has it, even to a link", async ({ page }) => {
+  const errors = watchForErrors(page);
+  await page.goto("/?m=gfs&v=radar&f=24&mode=fcst");
+  await expect(page.locator("#app")).toHaveAttribute("data-state", "ready");
+  await expect(page.locator("#app")).not.toHaveAttribute("data-view", "radar");
+  await expect(fieldButton(page, "Simulated radar")).toHaveCount(0);
+  await expect(page.locator("#keys-step")).toHaveText("6 h");
+  await expect(page.locator("#keys-last")).toHaveText("8");
+  // A key past the last field does nothing
+  const view = await page.locator("#app").getAttribute("data-view");
+  await page.keyboard.press("9");
+  await expect(page.locator("#app")).toHaveAttribute("data-view", view!);
+  expect(errors).toEqual([]);
+});
+
 test("fields a model lacks aren't offered: dew point falls back within the group", async ({ page }) => {
   const errors = watchForErrors(page);
   await page.goto("/?m=aigfs&v=t2m&var=temp&f=24");

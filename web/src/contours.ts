@@ -48,6 +48,7 @@ export function smoothForContours(frame: ArrayLike<number>, grid: Pick<Grid, "nx
     ? (v: Float32Array<ArrayBuffer>) => binomial(v, nx, ny, Math.max(1, n))
     : (v: Float32Array<ArrayBuffer>) => boxes(v, nx, ny, boxWidths(equivalent / 2));
   const src = Float32Array.from(frame);
+  const out = new Float32Array(src.length);
   const valid = new Float32Array(src.length);
   let missing = false;
   for (let k = 0; k < src.length; k++) {
@@ -59,10 +60,10 @@ export function smoothForContours(frame: ArrayLike<number>, grid: Pick<Grid, "nx
   }
   const sum = filter(src);
   // The binomial filter clamps at the grid's edges, so its weights add up to 1 without a missing point
-  if (!missing && n <= MAX_PASSES) return sum;
+  if (!missing && n <= MAX_PASSES) return sum as Float32Array;
   const weight = filter(valid);
-  for (let k = 0; k < sum.length; k++) sum[k] = valid[k] ? sum[k] / weight[k] : NaN;
-  return sum;
+  for (let k = 0; k < out.length; k++) out[k] = valid[k] ? sum[k] / weight[k] : NaN;
+  return out;
 }
 
 /** `passes` of the 3x3 binomial filter, edges clamped. */
@@ -100,9 +101,15 @@ export function boxWidths(variance: number): number[] {
   return [0, 1, 2].map((k) => (k < wide ? r + 1 : r));
 }
 
-/** Box sums of the given half-widths in both directions, each divided by its full width; outside the grid counts as 0. */
-function boxes(v: Float32Array<ArrayBuffer>, nx: number, ny: number, halves: number[]): Float32Array<ArrayBuffer> {
-  let src = v, out = new Float32Array(nx * ny);
+/**
+ * Box sums of the given half-widths in both directions, each divided by its
+ * full width; outside the grid counts as 0. In doubles, so the running sums'
+ * rounding is gone from the result: a field flat at exactly a contour's level
+ * (32 °F over melting snow) has to stay flat, or the contour fills it with specks.
+ */
+function boxes(v: Float32Array, nx: number, ny: number, halves: number[]): Float64Array {
+  let src = Float64Array.from(v);
+  let out = new Float64Array(nx * ny);
   const sums = new Float64Array(nx);
   for (const r of halves) {
     const w = 1 / (2 * r + 1);
@@ -116,7 +123,7 @@ function boxes(v: Float32Array<ArrayBuffer>, nx: number, ny: number, halves: num
         out[row + i] = sum * w;
       }
     }
-    [src, out] = [out, src === v ? new Float32Array(nx * ny) : src];
+    [src, out] = [out, src];
     // Down the columns a row at a time, so memory is read in order
     sums.fill(0);
     for (let j = 0; j < Math.min(r, ny); j++) for (let i = 0; i < nx; i++) sums[i] += src[j * nx + i];
