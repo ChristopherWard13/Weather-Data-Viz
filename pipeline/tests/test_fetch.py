@@ -1047,6 +1047,34 @@ def test_lambert_winds_turn_with_the_grids_own_columns():
     np.testing.assert_allclose(np.hypot(u, v), 10, atol=1e-6)
 
 
+def _keys_of_nudged_grids(grid: str) -> list[str]:
+    """The weights' cache key for a message's grid with ecCodes' coordinates as they are, and one bit up and down."""
+    import eccodes
+
+    from wxtrend.regrid import grid_key
+
+    from .grib import projected_message
+
+    data = projected_message((0, 0, 0), 103, 2, 280.0, grid=grid)
+    display, get_array, keys = CFG.product("hrrr").grid, eccodes.codes_get_array, []
+    for toward in (None, np.inf, -np.inf):
+        def nudged(h, key, *args):
+            a = get_array(h, key, *args)
+            return a if toward is None or key not in ("latitudes", "longitudes") else np.nextafter(a, toward)
+
+        eccodes.codes_get_array = nudged
+        fetch._source_grids.clear()
+        _, key, _ = fetch.read_noaa_message(data, "t2m", INIT, 6)
+        g = fetch._source_grids[key]
+        keys.append(grid_key(g.lats, g.lons, display))
+    return keys
+
+
+@pytest.mark.parametrize("grid", ["lambert", "mercator"])
+def test_a_last_bit_difference_in_coordinates_keeps_the_weights_key(grid):
+    assert len(set(in_worker(_keys_of_nudged_grids, grid))) == 1
+
+
 def test_winds_flagged_earth_relative_are_left_alone():
     u, v, *_ = in_worker(_rotated, False)
     assert np.all(u == 0) and np.all(v == 10)

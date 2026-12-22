@@ -703,13 +703,15 @@ def read_noaa_message(data: bytes, var: str, init: datetime, step: int, tag: str
 
 
 def _projected_grid(h) -> SourceGrid:
-    """The grid of a Lambert (HRRR, mainland RRFS) or Mercator (Hawaii's RRFS) message."""
+    """The grid of a Lambert (HRRR, mainland RRFS) or Mercator (Hawaii's RRFS) message.
+
+    Coordinates are rounded to 1e-5° (1 m): the regrid cache is keyed by these numbers,
+    and sines can differ in their last bit between machines."""
     import eccodes
 
     get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
     shape = (get("Ny"), get("Nx"))
-    lats = eccodes.codes_get_array(h, "latitudes").reshape(shape)
-    lons = eccodes.codes_get_array(h, "longitudes").reshape(shape)
+    lats, lons = (np.round(eccodes.codes_get_array(h, k), 5).reshape(shape) for k in ("latitudes", "longitudes"))
     kind, angle = get("gridType"), None
     if kind == "lambert" and not get("projectionCentreFlag"):  # 0: the north pole is on the projection plane
         angle = lambert_rotation(lons, get("LoVInDegrees"), get("Latin1InDegrees"), get("Latin2InDegrees"))
