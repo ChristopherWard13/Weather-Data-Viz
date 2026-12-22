@@ -68,11 +68,11 @@ export const h500: ViewDef = {
     const oldH = band(inp.old, "hgt500", "hgt");
     if (inp.mode === "trend" && inp.overlays.has("older") && oldH) {
       const lines = inp.memo(`hgt-old/${inp.pair.olderRun}/${inp.pair.olderFhr}`, () =>
-        contourLines(smoothForContours(oldH, grid.nx, grid.ny), grid, HEIGHTS));
+        contourLines(smoothForContours(oldH, grid), grid, HEIGHTS));
       layers.push({ kind: "contours", lines, style: { ...OLDER_STYLE, label: dam } });
     }
     if (inp.overlays.has("heights") && hgt) {
-      const lines = inp.memo(`hgt/${run}/${f}`, () => contourLines(smoothForContours(hgt, grid.nx, grid.ny), grid, HEIGHTS));
+      const lines = inp.memo(`hgt/${run}/${f}`, () => contourLines(smoothForContours(hgt, grid), grid, HEIGHTS));
       layers.push({ kind: "contours", lines, style: HEIGHT_STYLE });
     }
 

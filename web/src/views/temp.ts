@@ -78,17 +78,17 @@ export const temp: ViewDef = {
       // Every 10 °F, or every 5 °C
       const levels = inp.units.temp === "C" ? range(-40, 50, 5).map(q.to) : range(-40, 120, 10);
       const lines = inp.memo(`iso/${inp.units.temp}/${field}/${run}/${f}`, () =>
-        contourLines(smoothForContours(values, grid.nx, grid.ny), grid, levels));
+        contourLines(smoothForContours(values, grid), grid, levels));
       layers.push({ kind: "contours", lines, style: { color: "rgba(20,20,20,0.65)", width: 1, label: (v) => `${Math.round(q.from(v))}`, labelColor: "#222", labelSpacing: 380 } });
     }
     const oldT = band(inp.old, "t2m", "temp");
     if (inp.mode === "trend" && inp.overlays.has("older") && oldT) {
       const lines = inp.memo(`frz-old/${inp.pair.olderRun}/${inp.pair.olderFhr}`, () =>
-        contourLines(smoothForContours(oldT, grid.nx, grid.ny), grid, [32]));
+        contourLines(smoothForContours(oldT, grid), grid, [32]));
       layers.push({ kind: "contours", lines, style: { ...OLDER_STYLE, label: () => frz } });
     }
     if (inp.overlays.has("freeze") && t2m) {
-      const lines = inp.memo(`frz/${run}/${f}`, () => contourLines(smoothForContours(t2m, grid.nx, grid.ny), grid, [32]));
+      const lines = inp.memo(`frz/${run}/${f}`, () => contourLines(smoothForContours(t2m, grid), grid, [32]));
       layers.push({ kind: "contours", lines, style: { color: FREEZE.color, width: FREEZE.width, label: () => `${frz}${q.unit.slice(1)}`, labelSpacing: 420 } });
     }
 

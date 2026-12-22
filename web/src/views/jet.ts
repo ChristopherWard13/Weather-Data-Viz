@@ -52,11 +52,11 @@ export const jet: ViewDef = {
     if (inp.mode === "trend" && inp.overlays.has("older") && inp.old.wspd250) {
       const old = inp.old.wspd250.speed;
       const lines = inp.memo(`iso-old/${inp.pair.olderRun}/${inp.pair.olderFhr}/${inp.isotachs}`, () =>
-        contourLines(smoothForContours(old, grid.nx, grid.ny), grid, inp.isotachs));
+        contourLines(smoothForContours(old, grid), grid, inp.isotachs));
       layers.push({ kind: "contours", lines, style: { ...OLDER_STYLE, label: (v) => String(v) } });
     }
     const lines = inp.memo(`iso/${run}/${f}/${inp.isotachs}`, () =>
-      contourLines(smoothForContours(speed, grid.nx, grid.ny), grid, inp.isotachs));
+      contourLines(smoothForContours(speed, grid), grid, inp.isotachs));
     layers.push({
       kind: "contours",
       lines,

@@ -1,4 +1,4 @@
-import { contourLines, smoothForContours } from "../contours";
+import { cellsPerTuned, contourLines, smoothForContours } from "../contours";
 import { findExtrema } from "../extrema";
 import type { Grid } from "../types";
 import type { Layer, Marker, ViewInputs } from "./types";
@@ -14,7 +14,7 @@ export function pressureLayers(inp: ViewInputs, showIsobars: boolean, showCenter
   const layers: Layer[] = [];
   if (showIsobars) {
     const lines = inp.memo(`isobars/${key}`, () =>
-      contourLines(smoothForContours(mslp, grid.nx, grid.ny, 3), grid, ISOBARS));
+      contourLines(smoothForContours(mslp, grid, 3), grid, ISOBARS));
     layers.push({
       kind: "contours",
       lines,
@@ -28,13 +28,39 @@ export function pressureLayers(inp: ViewInputs, showIsobars: boolean, showCenter
   return layers;
 }
 
-function centers(mslp: Float32Array, grid: Grid): Marker[] {
+/** Cells of 0.25° (4°) a center has to be the highest or lowest point within, and by how much (hPa). */
+const CENTER_RADIUS = 16, CENTER_PROMINENCE = 3;
+
+/**
+ * H/L centers, found the same way in degrees on every grid. A finer grid's
+ * smoothed field is sampled every 0.25°, since the smoothing leaves nothing
+ * smaller and neighbours 0.05° apart in a broad high differ by less than
+ * the rounding; each center then moves to the best point around it.
+ */
+export function centers(mslp: Float32Array, grid: Grid): Marker[] {
+  const { nx, ny } = grid;
   // Heavier smoothing than the isobars: only synoptic-scale centers.
-  const smooth = smoothForContours(mslp, grid.nx, grid.ny, 8);
-  return findExtrema(smooth, grid.nx, grid.ny, 16, 3).map((e) => ({
-    kind: e.kind,
-    value: mslp[e.j * grid.nx + e.i],
-    lon: grid.lon0 + e.i * grid.dlon,
-    lat: grid.lat0 + e.j * grid.dlat,
-  }));
+  const smooth = smoothForContours(mslp, grid, 8);
+  const every = Math.max(1, Math.round(cellsPerTuned(grid)));
+  const sx = Math.floor((nx - 1) / every) + 1, sy = Math.floor((ny - 1) / every) + 1;
+  const sampled = every === 1 ? smooth : new Float32Array(sx * sy);
+  if (every > 1) {
+    for (let j = 0; j < sy; j++) for (let i = 0; i < sx; i++) sampled[j * sx + i] = smooth[j * every * nx + i * every];
+  }
+  return findExtrema(sampled, sx, sy, CENTER_RADIUS, CENTER_PROMINENCE).map((e) => {
+    const sign = e.kind === "H" ? 1 : -1;
+    let at = e.j * every * nx + e.i * every;
+    const [i0, j0] = [e.i * every, e.j * every];
+    for (let j = Math.max(0, j0 - every + 1); j < Math.min(ny, j0 + every); j++) {
+      for (let i = Math.max(0, i0 - every + 1); i < Math.min(nx, i0 + every); i++) {
+        if (sign * smooth[j * nx + i] > sign * smooth[at]) at = j * nx + i;
+      }
+    }
+    return {
+      kind: e.kind,
+      value: mslp[at],
+      lon: grid.lon0 + (at % nx) * grid.dlon,
+      lat: grid.lat0 + Math.floor(at / nx) * grid.dlat,
+    };
+  });
 }
