@@ -53,6 +53,11 @@ def test_wanted():
     assert wanted(listed, "f000") == {"2026100900": {"t2m": [0]}}  # precip starts at F006
 
 
+def test_wanted_from_a_field_list():
+    listed = {"2026100900": {"t2m": [0, 6], "precip": [6]}, "2026100818": {"precip": [6, 12]}}
+    assert wanted(listed, ("t2m", "wspd250")) == {"2026100900": {"t2m": [0, 6]}}
+
+
 def test_f000_keeps_the_analysis_hour_of_every_run_in_one_file(tmp_path, product):
     public, archive, client = buckets()
     ci_pass(product, tmp_path, public, NOW, "run1")
@@ -233,11 +238,94 @@ def test_a_public_bucket_not_yet_converted_is_left_for_the_next_pass(tmp_path, p
     assert result.written == [] and archive.ops == []
 
 
-def test_refuses_a_field_list_until_its_built(product):
-    client = buckets()
-    public, archive = stores(client, product)
-    with pytest.raises(SyncError, match="isn't built"):
-        archive_product(dataclasses.replace(product, archive=("t2m",)), public, archive)
+UPPER = ("wspd250", "hgt500", "precip")  # as RRFS's list will be: some of a model's fields
+
+
+@pytest.fixture
+def some(product):
+    return dataclasses.replace(product, archive=UPPER)
+
+
+def writes(archive):
+    return [k for op, k in archive.ops if op in ("put", "copy")]
+
+
+def test_a_field_list_keeps_every_frame_of_those_fields_and_nothing_else(tmp_path, some):
+    public, archive, client = buckets()
+    ci_pass(some, tmp_path, public, NOW, "run1")
+    first = archive_product(some, *stores(client, some))
+    newest = remote_manifest(public, some)["runs"][0]
+    doc = run_json(archive, some, "2026100900")
+    assert doc["archive"] == list(UPPER) and list(doc["fields"]) == [f for f in newest["files"] if f in UPPER]
+    assert doc["run"]["hours"] == {"wspd250": [0, 6], "hgt500": [0, 6], "precip": [6]}
+    assert doc["run"]["files"] == {f: newest["files"][f] for f in UPPER}
+    # Copied server side as they are, and no unlisted field anywhere in the bucket
+    for name in doc["run"]["files"].values():
+        key = f"gfs/runs/2026100900/{name}"
+        assert archive.objects[key]["Body"] == public.objects[key]["Body"]
+    assert len(archive.copies()) == len(first.written) == 9 * 3 and first.frames == 9 * 5
+    assert {k.rsplit("/", 1)[1].split(".")[0] for k in archive.objects} == {*UPPER, "run"}
+
+    before = list(archive.ops)
+    again = archive_product(some, *stores(client, some))
+    assert archive.ops == before  # a second pass writes nothing
+    assert (again.written, again.runs_written, again.already_archived) == ([], [], 9 * 5)
+
+
+def test_a_field_list_run_gains_hours_and_a_field_that_was_missing(tmp_path, some):
+    public, archive, client = buckets()
+    without = dataclasses.replace(some, fields=tuple(f for f in some.fields if f.id != "hgt500"))
+    # F006 failed, and one listed field isn't in the public bucket at all
+    ci_pass(without, tmp_path, public, NOW, "run1", fetch=FakeFetch(fail={("2026100900", 6)}))
+    archive_product(some, *stores(client, some))
+    before = run_json(archive, some, "2026100900")
+    assert before["run"]["hours"] == {"wspd250": [0]} and before["archive"] == list(UPPER)
+    assert run_json(archive, some, "2026100818")["run"]["hours"] == {"wspd250": [0, 6], "precip": [6]}
+
+    ci_pass(some, tmp_path, public, NOW, "run2")  # both fill in
+    archive_product(some, *stores(client, some))
+    after = run_json(archive, some, "2026100900")
+    newest = remote_manifest(public, some)["runs"][0]
+    assert after["run"]["hours"] == {f: newest["hours"][f] for f in ("wspd250", "precip", "hgt500")}
+    assert after["run"]["files"] == {f: newest["files"][f] for f in UPPER}
+    assert "gfs/runs/2026100900/run.2.json" in archive.objects
+    # 2026100818 only gained the field, so its other files weren't touched
+    assert sum(k.startswith("gfs/runs/2026100818/wspd250.") for k in writes(archive)) == 1
+    # Under the lock: each key once, nothing deleted, and the superseded file is still there
+    assert len(writes(archive)) == len(set(writes(archive))) and "delete" not in {op for op, _ in archive.ops}
+    assert f"gfs/runs/2026100900/{before['run']['files']['wspd250']}" in archive.objects
+
+
+def test_a_field_list_skips_a_run_with_none_of_its_fields(tmp_path, some):
+    public, archive, client = buckets()
+    ci_pass(dataclasses.replace(some, fields=tuple(f for f in some.fields if f.id == "t2m")), tmp_path, public, NOW, "run1")
+    result = archive_product(some, *stores(client, some))
+    assert result.runs_written == [] and archive.ops == []
+
+
+def test_a_refused_write_of_a_field_list_run_fails_without_a_run_json(tmp_path, some, monkeypatch):
+    public, archive, client = buckets()
+    ci_pass(some, tmp_path, public, NOW, "run1")
+    name = remote_manifest(public, some)["runs"][-1]["files"]["hgt500"]
+    key = f"gfs/runs/2026100700/{name}"
+    archive.objects[key] = {"Body": b"other bytes", "ContentType": "", "CacheControl": ""}
+    monkeypatch.setattr("wxtrend.archive.absent", lambda archive, keys, pool: keys)  # as if another job wrote it since
+    monkeypatch.setattr("wxtrend.archive.write_once", lambda write, landed: write())
+    with pytest.raises(SyncError, match="bucket lock refused a write"):
+        archive_product(some, *stores(client, some))
+    assert archive.objects[key]["Body"] == b"other bytes" and "gfs/runs/2026100700/run.json" not in archive.objects
+
+
+def test_changing_to_a_field_list_keeps_what_the_archive_already_holds(tmp_path, product, some):
+    public, archive, client = buckets()
+    ci_pass(product, tmp_path, public, NOW, "run1")
+    archive_product(product, *stores(client, product))  # f000
+    f000 = run_json(archive, product, "2026100900")["run"]["files"]["t2m"]
+    archive_product(some, *stores(client, some))
+    doc = run_json(archive, some, "2026100900")
+    assert doc["run"]["hours"]["hgt500"] == [0, 6] and doc["run"]["hours"]["t2m"] == [0]
+    assert doc["run"]["files"]["t2m"] == f000 != doc["run"]["files"]["hgt500"]
+    assert len(writes(archive)) == len(set(writes(archive)))
 
 
 def test_refuses_without_a_manifest_or_with_one_bucket(product):
