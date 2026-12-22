@@ -3,7 +3,7 @@
 Products whose source is already on the display grid's spacing (0.25° for
 ``na025``) are cropped by ``fields.crop_to_domain``; everything else comes
 through here: GEFS's 0.5° and GDPS's 0.15° lat/lon grids, ICON's icosahedral
-cells, and later the regionals' Lambert grids.
+cells, HRDPS's rotated lat/lon and the other regionals' Lambert grids.
 
 - **Source points** come in three forms: a regular grid's 1-D latitude and
   longitude axes; 2-D arrays of every point's latitude and longitude
@@ -20,21 +20,27 @@ cells, and later the regionals' Lambert grids.
   source point (categorical ones: never interpolate codes).
 - **Cache** the weights as ``.npz``, keyed by a hash of the source grid and the
   display grid. They're derived, never a source of truth: a missing or stale
-  file is rebuilt. Workflows keep the directory in the Actions cache.
+  file is rebuilt. Workflows keep the directory in the Actions cache. A pass's
+  workers all want the same weights at once, so one builds them while the others
+  wait (``_build_lock``): a build from HRDPS's grid peaks at about 1.1 GB.
 
 Barycentric interpolation is exact for fields linear in lon/lat and has an
 error of at most ½·M·d² inside a triangle, where d is its longest edge and M
 bounds the field's second derivatives (``tests/test_regrid.py`` checks both,
 on a regular grid and on a scattered, non-rectangular point set). From ICON's
-2.9M cells to ``na025`` the weights take about 2.5 s to build.
+2.9M cells to ``na025`` the weights take about 2.5 s to build, and from HRDPS's
+3.3M points to ``conus005`` about 7 s (2026-12-22, on a laptop).
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import logging
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,7 +76,7 @@ class Weights:
     source_size: int  # number of source points the indices refer to
     vertices: np.ndarray  # (n, 3) flat source indices of each point's triangle
     weights: np.ndarray  # (n, 3) barycentric weights, summing to 1
-    nearest: np.ndarray  # (n,) flat source index of the nearest point
+    nearest: np.ndarray  # (n,) flat source index of the nearest point (0 where not inside, and never read)
     inside: np.ndarray  # (n,) False where the point is outside the source
 
     def _flat(self, field) -> np.ndarray:
@@ -172,13 +178,18 @@ def build_weights(lats, lons, grid: Grid, margin: float = MARGIN_DEG, points: bo
         inside &= longest <= MAX_EDGE_RATIO * np.median(longest[inside])
     weights[~inside] = 0.0
 
-    _, k = cKDTree(source).query(xyz(targets[:, 1], targets[:, 0]))
+    # Only where a value is used: a search from far outside the source visits much of its
+    # edge, and from the half of conus005 HRDPS doesn't cover took 85 s of a 92 s build
+    nearest = np.zeros(len(targets), dtype=np.int64)
+    if inside.any():
+        _, k = cKDTree(source).query(xyz(targets[inside, 1], targets[inside, 0]))
+        nearest[inside] = sel[k]
     return Weights(
         shape=(grid.ny, grid.nx),
         source_size=lat2.size,
         vertices=vertices.astype(np.int64),
         weights=weights,
-        nearest=sel[k].astype(np.int64),
+        nearest=nearest,
         inside=inside,
     )
 
@@ -203,24 +214,48 @@ def load_weights(path: Path) -> Weights:
                        vertices=z["vertices"], weights=z["weights"], nearest=z["nearest"], inside=z["inside"])
 
 
+@contextmanager
+def _build_lock(directory: Path) -> Iterator[None]:
+    """Hold ``directory``'s build lock: one process (or thread) builds weights at a time.
+
+    The lock is on the directory itself, so it leaves no file in the cache, and the
+    system drops it if the builder dies."""
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # releases the lock
+
+
+def _cached(path: Path) -> Weights | None:
+    if not path.exists():
+        return None
+    try:
+        return load_weights(path)
+    except Exception as e:  # noqa: BLE001 - derived data (a truncated .npz raises BadZipFile or EOFError): rebuild
+        log.warning("regrid weights %s unreadable (%s); rebuilding", path.name, e)
+        return None
+
+
 _memo: dict[str, Weights] = {}  # per process: each worker reads the file once
 
 
 def weights_for(lats, lons, grid: Grid, directory: Path | None = None, points: bool = False) -> Weights:
-    """Cached weights for this source grid and display grid: memory, then ``.npz``, then built."""
+    """Cached weights for this source grid and display grid: memory, then ``.npz``, then built
+    (once, however many workers ask at the same time: the others wait, then read the file)."""
     key = grid_key(lats, lons, grid, points)
     if key in _memo:
         return _memo[key]
     path = (directory or cache_dir()) / f"{grid.id}-{key}.npz"
-    w = None
-    if path.exists():
-        try:
-            w = load_weights(path)
-        except Exception as e:  # noqa: BLE001 - derived data (a truncated .npz raises BadZipFile or EOFError): rebuild
-            log.warning("regrid weights %s unreadable (%s); rebuilding", path.name, e)
+    w = _cached(path)
     if w is None:
-        log.info("building regrid weights for %s (%s)", grid.id, key)
-        w = build_weights(lats, lons, grid, points=points)
-        save_weights(w, path)
+        with _build_lock(path.parent):
+            w = _cached(path)  # another worker may have built them while this one waited
+            if w is None:
+                log.info("building regrid weights for %s (%s)", grid.id, key)
+                w = build_weights(lats, lons, grid, points=points)
+                save_weights(w, path)
     _memo[key] = w
     return w
