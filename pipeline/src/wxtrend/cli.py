@@ -497,11 +497,11 @@ def cmd_sync(product: Product, store: FrameStore, args) -> int:
 
 
 def cmd_archive(product: Product, store: FrameStore, args) -> int:
-    from .archive import archive_product, stores_from_env
+    from .archive import archive_product, mode_label, stores_from_env
 
     result = archive_product(product, *stores_from_env(product.id))
     _github_summary(
-        f"**{product.id}** → archive ({product.archive}): {len(result.written)} run files written "
+        f"**{product.id}** → archive ({mode_label(product.archive)}): {len(result.written)} run files written "
         f"({result.frames} new frames), {result.already_archived} frames already there, "
         f"runs updated: {', '.join(result.runs_written) or 'none'}"
     )

@@ -59,18 +59,38 @@ def message(short: str, type_of_level: str, level: float | None, values, *, step
         eccodes.codes_release(h)
 
 
+# HRDPS's rotated grid at 0.5° instead of 0.0225°: the same poles, corner and scanning
+ROTATED = {
+    "Ni": 115, "Nj": 59, "jScansPositively": 1,
+    "latitudeOfFirstGridPointInDegrees": -12.3, "longitudeOfFirstGridPointInDegrees": 345.18,
+    "latitudeOfLastGridPointInDegrees": 16.7, "longitudeOfLastGridPointInDegrees": 42.18,
+    "iDirectionIncrementInDegrees": 0.5, "jDirectionIncrementInDegrees": 0.5,
+    "latitudeOfSouthernPoleInDegrees": -36.08852, "longitudeOfSouthernPoleInDegrees": 245.305142,
+    "angleOfRotationInDegrees": 0,
+}
+
+
 def file_message(param: tuple[int, int, int], type_of_level: str, level: float | None, values, *, step: int = 6,
                  stat: int | None = None, start_step: int | None = None, res: float | None = 1.5,
                  uuid: str | None = None, cells: int | None = None, run: tuple[int, int] = (20261009, 0),
-                 missing: float | None = None) -> bytes:
+                 missing: float | None = None, rotated: dict | None = None) -> bytes:
     """One message as a per-file source publishes it, by WMO parameter (discipline,
     category, number): ``stat`` 1 makes it an accumulation over start_step-step, 2 a
     maximum. On a regular grid scanned south to north from 0°E, as GDPS's is (``res``),
-    or with ``uuid`` on an unstructured grid of ``cells`` points, as ICON's is. ``run``
-    is its (dataDate, dataTime); values equal to ``missing`` are left out by a bitmap."""
+    or with ``uuid`` on an unstructured grid of ``cells`` points, as ICON's is, or on
+    a rotated lat/lon grid, as HRDPS's is (``rotated``: ecCodes keys over ``ROTATED``).
+    ``run`` is its (dataDate, dataTime); values equal to ``missing`` are left out by a
+    bitmap."""
     import eccodes
 
-    if uuid is None:
+    if rotated is not None:
+        h = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+        eccodes.codes_set(h, "gridDefinitionTemplateNumber", 1)
+        keys = ROTATED | rotated
+        for k, v in keys.items():
+            eccodes.codes_set(h, k, v)
+        shape = (keys["Nj"], keys["Ni"])
+    elif uuid is None:
         h = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
         ny, nx = int(round(180 / res)) + 1, int(round(360 / res))
         for k, v in {
@@ -145,12 +165,6 @@ PROJECTED = {
                  "longitudeOfFirstGridPointInDegrees": 198.474999, "LaDInDegrees": 20.0,
                  "latitudeOfLastGridPointInDegrees": 23.087799, "longitudeOfLastGridPointInDegrees": 206.13099,
                  "DiInMetres": 25000, "DjInMetres": 25455},
-    # No model here uses this one: the pipeline must refuse to rotate from it
-    "rotated_ll": {"Nx": 20, "Ny": 15, "latitudeOfFirstGridPointInDegrees": -12.0,
-                   "longitudeOfFirstGridPointInDegrees": 345.0, "latitudeOfLastGridPointInDegrees": 16.0,
-                   "longitudeOfLastGridPointInDegrees": 23.0, "iDirectionIncrementInDegrees": 2.0,
-                   "jDirectionIncrementInDegrees": 2.0, "latitudeOfSouthernPoleInDegrees": -36.0,
-                   "longitudeOfSouthernPoleInDegrees": 245.0},
 }
 
 

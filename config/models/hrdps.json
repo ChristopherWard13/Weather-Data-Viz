@@ -1,0 +1,63 @@
+{
+  "name": "HRDPS",
+  "credit": "Environment and Climate Change Canada",
+  "snowfall": "HRDPS's own snowfall: its 6-hour snow amount, liquid equivalent.",
+  "source": {
+    "adapter": "msc_files",
+    "file_url": "https://dd.weather.gc.ca/{init:%Y%m%d}/WXO-DD/model_hrdps/continental/2.5km/{init:%H}/{fhr:03d}/{init:%Y%m%dT%H}Z_MSC_HRDPS_{file}_RLatLon0.0225_PT{fhr:03d}H.grib2",
+    "variables": {
+      "t2m": "TMP_AGL-2m",
+      "d2m": "DPT_AGL-2m",
+      "ws10": "WIND_AGL-10m",
+      "wd10": "WDIR_AGL-10m",
+      "i10fg": "GUST_AGL-10m",
+      "prmsl": "PRMSL_MSL",
+      "tp6": "APCP-Accum6h_Sfc",
+      "rain6": "WEARN-Accum6h_Sfc",
+      "sf6": "WEASN-Accum6h_Sfc",
+      "icep6": "WEAPE-Accum6h_Sfc",
+      "fzra6": "WEAFR-Accum6h_Sfc",
+      "ws250": "WIND_ISBL_0250",
+      "wd250": "WDIR_ISBL_0250",
+      "ws500": "WIND_ISBL_0500",
+      "wd500": "WDIR_ISBL_0500",
+      "gh500": "HGT_ISBL_0500",
+      "t850": "TMP_ISBL_0850"
+    },
+    "max_connections": 24
+  },
+  "cycle_interval_hours": 6,
+  "latency_minutes": 212,
+  "forecast_hours": {
+    "min": 0,
+    "max": 48,
+    "step": 3,
+    "model_max": 48
+  },
+  "lags_hours": [6, 12, 24],
+  "default_lag_hours": 24,
+  "fields": {
+    "wspd250": {},
+    "wdir250": {},
+    "t2m": {},
+    "d2m": {},
+    "wspd10": {},
+    "wdir10": {},
+    "gust": {},
+    "mslp": {},
+    "precip": { "min_fhr": 6 },
+    "snow": { "min_fhr": 6 },
+    "hgt500": {},
+    "vort500": {},
+    "t850": {}
+  },
+  "products": {
+    "hrdps": {
+      "grid": "conus005",
+      "regrid": true,
+      "nodata": true,
+      "archive": "full",
+      "regions": ["northwest", "nplains", "midwest", "northeast", "us"]
+    }
+  }
+}

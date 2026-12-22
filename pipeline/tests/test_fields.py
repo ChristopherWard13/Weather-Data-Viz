@@ -23,6 +23,7 @@ from wxtrend.fields import (
     smooth_to_scale,
     speed_kt,
     unspecified_ptype,
+    uv_from_speed_direction,
 )
 
 KT = Band("speed", "kt", "uint8", 1.0, 0.0)
@@ -108,6 +109,14 @@ def test_encode_wraps_directions_instead_of_clipping():
 def test_direction_is_where_wind_blows_from(u, v, deg):
     # u > 0 is a westerly (from 270); v > 0 is a southerly (from 180)
     assert direction_from(u, v) == pytest.approx(deg)
+
+
+def test_uv_from_speed_and_direction():
+    # From the north, east, south and west at 10, and from 30 degrees at 2: sin 0.5, cos 0.866
+    u, v = uv_from_speed_direction([10, 10, 10, 10, 2, 0], [0, 90, 180, 270, 30, 123])
+    np.testing.assert_allclose(u, [0, -10, 0, 10, -1, 0], atol=1e-12)
+    np.testing.assert_allclose(v, [-10, 0, 10, 0, -np.sqrt(3), 0], atol=1e-12)
+    np.testing.assert_allclose(direction_from(u[:5], v[:5]) % 360, [0, 90, 180, 270, 30], atol=1e-9)
 
 
 def test_unit_conversions():

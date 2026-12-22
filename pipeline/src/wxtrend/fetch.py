@@ -31,7 +31,7 @@ Six source adapters, chosen by the model's ``source.adapter``:
   worker's share of ``max_connections``, and summed one
   member at a time), and reads ECMWF's own mean from the ``ep`` file that
   covers the step.
-- ``msc_files`` (GDPS) and ``dwd_icon`` (ICON): one file per variable and
+- ``msc_files`` (GDPS, HRDPS) and ``dwd_icon`` (ICON): one file per variable and
   hour, with no index, so each needed file is downloaded whole (about 1-4 MB),
   several at once. The file says which variable it
   holds (the model's ``source.variables``), and its one message is checked
@@ -60,6 +60,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -67,10 +68,10 @@ import requests
 
 from .catalog import (
     CATEGORICAL_VARS, FILE_KEYS, FILE_WINDOWS, GRIB_KEYS, MEAN_CHECK_FIELDS, MEMBER_PRODUCTS, NEED_KINDS, NOAA_KEYS,
-    SOURCE_FIXES, WIND_PAIRS, Need, member_inputs, needs_for, recipes_for,
+    SOURCE_FIXES, WIND_PAIRS, Need, file_inputs, member_inputs, needs_for, recipes_for,
 )
 from .config import FILE_ADAPTERS, Product, on_nomads
-from .fields import crop_to_domain, lambert_rotation, rotate_to_earth
+from .fields import crop_to_domain, lambert_rotation, rotate_to_earth, uv_from_speed_direction
 from .net import PacedSession, paced_session, retrying_session
 
 log = logging.getLogger(__name__)
@@ -736,7 +737,7 @@ def _earth_relative(values: dict[str, np.ndarray], grid_relative: dict[str, bool
     return out
 
 
-# ------------------------------------------------------------------ per-file sources: MSC Datamart (GDPS), DWD (ICON)
+# ------------------------------------------------------------------ per-file sources: MSC Datamart (GDPS, HRDPS), DWD (ICON)
 
 _files_session: requests.Session | None = None
 _icon_grids: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # per process: uuidOfHGrid -> (clat, clon)
@@ -758,11 +759,13 @@ def _download_file(session, url: str, tag: str) -> bytes:
 
 
 def _fetch_files(product: Product, init: datetime, fhr: int, needs: list[Need]):
-    """Every needed variable's file, whole, from a per-file source (GDPS, ICON).
+    """Every needed variable's file, whole, from a per-file source (GDPS, HRDPS, ICON).
 
     A need at an offset reads that hour's file (ICON's running totals at f-6).
-    Every message must be on one grid: GDPS's regular 0.15° lat/lon grid (its
-    axes are returned), or ICON's icosahedral cells (their coordinates are).
+    HRDPS's u and v are made here, on its own grid, from its speed and direction
+    files (``catalog.SPEED_DIRECTION``). Every message must be on one grid: GDPS's
+    regular 0.15° lat/lon grid (its axes are returned), HRDPS's rotated one or
+    ICON's icosahedral cells (every point's coordinates are).
     """
     global _files_session
     if any(n.kind != "fc" for n in needs):
@@ -777,8 +780,11 @@ def _fetch_files(product: Product, init: datetime, fhr: int, needs: list[Need]):
     def one(n: Need) -> tuple[Need, bytes]:
         return n, _download_file(session, product.model.var_url_for(n.var, init, fhr + n.offset), tag(n))
 
-    with ThreadPoolExecutor(max_workers=max(1, min(file_connections(product), len(needs)))) as pool:
-        downloaded = list(pool.map(one, needs))  # re-raises the first failure
+    published = dict(product.model.variables)
+    # One read per file: a wind's u and v share its speed and direction files
+    files = list({f.key: f for n in needs for f in (Need(v, n.offset) for v in file_inputs(n.var, published))}.values())
+    with ThreadPoolExecutor(max_workers=max(1, min(file_connections(product), len(files)))) as pool:
+        downloaded = list(pool.map(one, files))  # re-raises the first failure
 
     found: dict[str, np.ndarray] = {}
     grid = None
@@ -787,10 +793,21 @@ def _fetch_files(product: Product, init: datetime, fhr: int, needs: list[Need]):
             values, this = read_file_message(data, n.var, init, fhr + n.offset, tag(n))
         if grid is None:
             grid = this
+            if grid[0] == "rotated" and product.regrid:
+                # Weights before the other files: a worker waiting for another to build
+                # them then holds one 3.3M-point field, not 17
+                from .regrid import weights_for
+
+                weights_for(grid[1], grid[2], product.grid)
         elif this[0] != grid[0] or any(not np.array_equal(a, b) for a, b in zip(this[1:], grid[1:])):
             raise UpstreamMissing(f"{tag(n)}: on another grid than the hour's other files")
         found[n.key] = values
-    if grid[0] == "regular":
+    for n in needs:
+        if n.key not in found:  # u or v, from the wind's speed and direction
+            speed, direction = (Need(v, n.offset).key for v in file_inputs(n.var, published))
+            u, v = uv_from_speed_direction(found.pop(speed), found.pop(direction))
+            found |= {Need(f"{c}{n.var[1:]}", n.offset).key: x for c, x in (("u", u), ("v", v))}
+    if grid[0] in ("regular", "rotated"):
         _, lats, lons = grid
     else:
         lats, lons = icon_coords(product, init, grid[1], session)
@@ -807,7 +824,8 @@ def read_file_message(data: bytes, var: str, init: datetime, step: int, tag: str
     maximum), and that it's from the run ``init``.
 
     ``grid`` is ``("regular", lats, lons)`` with the message's axes (values are
-    2-D, rows in the file's order), or ``("unstructured", uuidOfHGrid)`` for
+    2-D, rows in the file's order), ``("rotated", lats, lons)`` with every point's
+    true coordinates in 2-D (HRDPS), or ``("unstructured", uuidOfHGrid)`` for
     ICON (values are 1-D, one per cell). Water amounts are kg m-2, i.e. mm.
     """
     import eccodes
@@ -821,6 +839,9 @@ def read_file_message(data: bytes, var: str, init: datetime, step: int, tag: str
             values[values == get("missingValue")] = np.nan
         if get("gridType") == "unstructured_grid":
             return values, ("unstructured", get("uuidOfHGrid"))
+        if get("gridType") == "rotated_ll":
+            lats, lons = _rotated_coords(h)
+            return values.reshape(lats.shape), ("rotated", lats, lons)
         lats, lons = _ll_axes(h)
         return values.reshape(lats.size, lons.size), ("regular", lats, lons)
     finally:
@@ -861,13 +882,47 @@ def _ll_axes(h) -> tuple[np.ndarray, np.ndarray]:
     import eccodes
 
     get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
-    if get("gridType") != "regular_ll" or get("iScansNegatively") or get("jPointsAreConsecutive") \
+    if get("gridType") not in ("regular_ll", "rotated_ll") or get("iScansNegatively") or get("jPointsAreConsecutive") \
             or get("alternativeRowScanning"):
-        raise ValueError(f"expected a regular lat/lon grid scanned in rows, got {get('gridType')}")
+        raise ValueError(f"expected a lat/lon grid scanned in rows, got {get('gridType')}")
     ny, nx = get("Nj"), get("Ni")
     lats = np.linspace(get("latitudeOfFirstGridPointInDegrees"), get("latitudeOfLastGridPointInDegrees"), ny)
     lons = get("longitudeOfFirstGridPointInDegrees") + get("iDirectionIncrementInDegrees") * np.arange(nx)
     return lats, lons
+
+
+def _rotated_coords(h) -> tuple[np.ndarray, np.ndarray]:
+    """A rotated lat/lon message's true latitude and longitude at every point (2-D, in the
+    order its values run). HRDPS's runs south to north, with its equator over Canada."""
+    import eccodes
+
+    get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
+    if get("angleOfRotationInDegrees"):
+        raise ValueError(f"a grid turned {get('angleOfRotationInDegrees')}° about its own pole isn't supported")
+    rlats, rlons = _ll_axes(h)
+    return unrotate(rlats[0], rlats[-1], rlats.size, rlons[0], rlons[-1], rlons.size,
+                    get("latitudeOfSouthernPoleInDegrees"), get("longitudeOfSouthernPoleInDegrees"))
+
+
+@lru_cache(maxsize=2)  # per process: an hour's 17 files share one grid, and so do all hours
+def unrotate(rlat0: float, rlat1: float, ny: int, rlon0: float, rlon1: float, nx: int,
+             pole_lat: float, pole_lon: float) -> tuple[np.ndarray, np.ndarray]:
+    """True (latitudes, longitudes), each (ny, nx), of a rotated lat/lon grid's points, from its
+    axes' ends and the true position of its south pole (GRIB2 template 3.1).
+
+    The point at rotated (0, 0) is 90° north of that pole on its meridian. Rounded to 1e-5°
+    (1 m): the regrid cache is keyed by these numbers, and sines differ in their last bit
+    between machines. ecCodes' own coordinates for HRDPS agree to that."""
+    lat, lon = np.radians(np.meshgrid(np.linspace(rlat0, rlat1, ny), np.linspace(rlon0, rlon1, nx), indexing="ij"))
+    tilt = np.radians(pole_lat + 90.0)  # how far the rotated pole is from the true one
+    x, y, z = np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)
+    # Turn the sphere back about the axis through (0°, 90°E) of the rotated frame
+    lats = np.degrees(np.arcsin(np.clip(x * np.sin(tilt) + z * np.cos(tilt), -1, 1)))
+    lons = np.degrees(np.arctan2(y, x * np.cos(tilt) - z * np.sin(tilt))) + pole_lon
+    out = np.round(lats, 5), np.round((lons + 180.0) % 360.0 - 180.0, 5)
+    for a in out:
+        a.flags.writeable = False  # shared by every caller
+    return out
 
 
 # ICON's grid files are republished with every run, in the run's own dated

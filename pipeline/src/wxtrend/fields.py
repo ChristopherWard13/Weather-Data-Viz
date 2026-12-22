@@ -14,6 +14,13 @@ EARTH_RADIUS_M = 6_371_000.0
 EARTH_OMEGA = 7.2921e-5  # rotation rate, rad s-1
 
 
+def uv_from_speed_direction(speed, direction) -> tuple[np.ndarray, np.ndarray]:
+    """Earth-relative (u, v) from a wind's speed and the bearing it blows *from*
+    (degrees from true north), in the speed's units."""
+    speed, bearing = np.asarray(speed, dtype=np.float64), np.radians(direction)
+    return -speed * np.sin(bearing), -speed * np.cos(bearing)
+
+
 def speed_kt(u, v) -> np.ndarray:
     """Wind speed in knots from u/v components in m/s."""
     u = np.asarray(u, dtype=np.float64)

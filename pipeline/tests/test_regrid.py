@@ -1,5 +1,8 @@
 """regrid.py against analytic fields, whose value at every display point is known exactly."""
 
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -212,6 +215,46 @@ def test_weights_are_cached_by_grid_hash(tmp_path, monkeypatch):
     np.testing.assert_array_equal(w1.weights, w2.weights)
     np.testing.assert_array_equal(w1.nearest, w2.nearest)
     assert w2.shape == (TARGET.ny, TARGET.nx)
+
+
+def _ask_for_weights(tmp: str, i: int) -> tuple[bool, float]:
+    """One of several workers wanting the same uncached weights at once: (did it build them, their sum)."""
+    import time
+    from pathlib import Path
+
+    built, build = [], regrid.build_weights
+
+    def slow(*args, **kwargs):
+        built.append(i)
+        time.sleep(0.5)  # long enough for the others to arrive
+        return build(*args, **kwargs)
+
+    regrid.build_weights = slow
+    ready = Path(tmp) / "ready"
+    ready.mkdir(exist_ok=True)
+    (ready / str(i)).touch()
+    deadline = time.monotonic() + 30
+    while len(list(ready.iterdir())) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    w = weights_for(SRC_LATS, SRC_LONS_360, TARGET, Path(tmp) / "cache")
+    return bool(built), float(w.vertices.sum())
+
+
+def test_workers_wanting_the_same_weights_build_them_once(tmp_path):
+    with ProcessPoolExecutor(3, mp_context=multiprocessing.get_context("spawn")) as pool:
+        got = [f.result() for f in [pool.submit(_ask_for_weights, str(tmp_path), i) for i in range(3)]]
+    assert sorted(b for b, _ in got) == [False, False, True]
+    assert len({s for _, s in got}) == 1
+    assert [p.suffix for p in (tmp_path / "cache").iterdir()] == [".npz"]  # the lock leaves nothing behind
+
+
+def test_a_failed_build_lets_the_next_worker_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(regrid, "_memo", {})
+    with monkeypatch.context() as m:
+        m.setattr(regrid, "build_weights", lambda *a, **k: (_ for _ in ()).throw(MemoryError()))
+        with pytest.raises(MemoryError):
+            weights_for(SRC_LATS, SRC_LONS_360, TARGET, tmp_path)
+    assert weights_for(SRC_LATS, SRC_LONS_360, TARGET, tmp_path).shape == (TARGET.ny, TARGET.nx)
 
 
 def test_cache_key_changes_with_either_grid():

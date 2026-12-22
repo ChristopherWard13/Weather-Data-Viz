@@ -1,16 +1,18 @@
 """The private archive: the runs the sources won't serve again, kept after they
 leave the public bucket.
 
-    <product>/runs/<YYYYMMDDHH>/<field>.<digest>.bin    run files, as in the public bucket ("full")
+    <product>/runs/<YYYYMMDDHH>/<field>.<digest>.bin    run files, as in the public bucket ("full", a field list)
     <product>/runs/<YYYYMMDDHH>/f000.<digest>.bin       every field's F000 in one run file ("f000")
     <product>/runs/<YYYYMMDDHH>/run.json                what the archive holds of the run
     <product>/runs/<YYYYMMDDHH>/run.<n>.json            its later versions: run.2.json, run.3.json, ...
 
 A product's config says what to keep (``archive``): every frame (``"full"``),
-for sources that keep runs less than a year, or the analysis hour only
-(``"f000"``). ``archive_product`` runs after each public sync. For "full" it
-copies, server side from the public bucket, the run files the archive should
-have but doesn't; for "f000" it reads each field's F000 from the public run
+for sources that keep runs less than a year; the analysis hour only
+(``"f000"``); or a list of field ids, every frame of those fields and nothing
+else, for a model whose fields come from sources that differ in how long they
+keep them. ``archive_product`` runs after each public sync. For "full" and a
+list it copies, server side from the public bucket, the run files the archive
+should have but doesn't; for "f000" it reads each field's F000 from the public run
 files by byte range and writes them as one run file (the same container,
 ``store.py``, with every field in it). Reading from the public bucket rather
 than the runner means a failed copy is retried by any later job while the run
@@ -19,7 +21,10 @@ is still public (two days or more).
 ``run.json`` is a one-run manifest: the public manifest's product, model, grid
 and encoding, the run's id and init, the hours archived and the run file
 holding each field's (``files``), and the spec of every field archived, so the
-run stays readable after an encoding change (which takes a new field id). It's
+run stays readable after an encoding change (which takes a new field id).
+``archive`` says which mode (or list) wrote that version: a listed field that
+isn't in ``files`` wasn't in the public bucket, and is added by a later version
+if it turns up while the run is still public. It's
 written after the run's files, so it never names a file that isn't there, and
 the next job reads it to work out what's missing. Nothing in the archive is
 ever deleted.
@@ -138,16 +143,27 @@ def lock_refusals(product_id: str):
         raise
 
 
-def wanted(listed: Listing, mode: str) -> Listing:
-    """The frames of ``listed`` that the archive keeps under ``mode``."""
+def wanted(listed: Listing, mode: str | tuple[str, ...]) -> Listing:
+    """The frames of ``listed`` that the archive keeps under ``mode``: one of
+    ``config.ARCHIVE_MODES``, or the fields to keep whole."""
     if mode == "full":
         return listed
     out: Listing = {}
+    if isinstance(mode, tuple):
+        for run_id, fields in listed.items():
+            kept = {fid: h for fid, h in fields.items() if fid in mode and h}
+            if kept:
+                out[run_id] = kept
+        return out
     for run_id, fields in listed.items():
         hours = {fid: [0] for fid, h in fields.items() if 0 in h}
         if hours:
             out[run_id] = hours
     return out
+
+
+def mode_label(mode: str | tuple[str, ...]) -> str:
+    return mode if isinstance(mode, str) else "fields " + ", ".join(mode)
 
 
 def read_frames(store: R2Store, key: str, field_id: str, hours: list[int]) -> dict[int, bytes]:
@@ -175,9 +191,6 @@ def archive_product(product: Product, public: R2Store, archive: R2Store, workers
     version of each changed run's run.json after its files."""
     if public.bucket == archive.bucket:
         raise SyncError("the archive bucket must not be the public bucket")
-    if isinstance(product.archive, tuple):
-        # Nothing in the archive can be undone, so don't guess at a mode that isn't built
-        raise SyncError(f"{product.id}: archiving a list of fields isn't built yet")
     manifest = public.read_manifest()
     if manifest is None:
         raise SyncError(f"the public bucket has no {product.id} manifest to archive from")
@@ -189,6 +202,7 @@ def archive_product(product: Product, public: R2Store, archive: R2Store, workers
         return result
     now = now or datetime.now(timezone.utc)
     want = wanted(listed_in(manifest), product.archive)
+    copies = product.archive != "f000"  # "full" and a field list keep the public run files as they are
     inits = {r["id"]: r["init"] for r in manifest["runs"]}
     public_files = files_in(manifest)
 
@@ -212,14 +226,14 @@ def archive_product(product: Product, public: R2Store, archive: R2Store, workers
                 have = {}
             # The fields written now: those missing frames, or all of them (one F000 file a
             # run, or a schema-3 run written again)
-            redo = sorted({fid for _, fid, _ in missing}) if prior_files and product.archive == "full" else \
+            redo = sorted({fid for _, fid, _ in missing}) if prior_files and copies else \
                 list(want[run_id])
             for fid in redo:
                 old, new = prior_fields.get(fid), manifest["fields"][fid]
                 if old and (old["bands"], old["frame_bytes"]) != (new["bands"], new["frame_bytes"]):
                     raise SyncError(f"{run_id} {fid}: archived with another encoding; an encoding change needs a new field id")
 
-            if product.archive == "full":
+            if copies:
                 keys = absent(archive, [FILE_TEMPLATE.format(run=run_id, file=public_files[run_id][fid])
                                         for fid in redo], pool)
                 # A run file's name is a digest of its bytes: if it's there, it's this file
@@ -263,6 +277,6 @@ def archive_product(product: Product, public: R2Store, archive: R2Store, workers
             result.runs_written.append(run_id)
             log.info("archived %s (run.json version %d): %d run files written, %d frames in all", run_id,
                      version + 1, len(keys), len(frame_keys({run_id: hours})))
-    log.info("archive (%s): %d run files written (%d new frames), %d frames already there", product.archive,
+    log.info("archive (%s): %d run files written (%d new frames), %d frames already there", mode_label(product.archive),
              len(result.written), result.frames, result.already_archived)
     return result

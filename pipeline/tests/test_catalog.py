@@ -13,6 +13,7 @@ from wxtrend.catalog import (
     NOAA_KEYS,
     RECIPES,
     Need,
+    file_inputs,
     grib_vars_for,
     needs_for,
     recipe,
@@ -322,7 +323,8 @@ def test_gefs_snowfall_is_the_mean_of_each_members_product():
 
 @pytest.mark.parametrize("product", [p for p in PRODUCTS if p.model.variables], ids=lambda p: p.id)
 def test_per_file_models_map_exactly_the_variables_their_recipes_read(product):
-    read = {n.var for f in product.fields for n in recipes_for(product.model.id)[f.id].needs}
+    files = dict(product.model.variables)
+    read = {v for f in product.fields for n in recipes_for(product.model.id)[f.id].needs for v in file_inputs(n.var, files)}
     assert read == {v for v, _ in product.model.variables}  # a file for each, and no file left unread
     assert read <= set(FILE_KEYS)
     assert all(window in FILE_WINDOWS for *_, window in FILE_KEYS.values())
@@ -330,6 +332,14 @@ def test_per_file_models_map_exactly_the_variables_their_recipes_read(product):
     # The first variable stands in for the hour (Model.index_url_for), so it must exist at F000
     first = product.model.variables[0][0]
     assert all(f.min_fhr == 0 for f in product.fields if first in {n.var for n in recipes_for(product.model.id)[f.id].needs})
+
+
+def test_winds_come_from_speed_and_direction_only_where_thats_what_is_published():
+    assert file_inputs("u10", {"ws10", "wd10"}) == ("ws10", "wd10") == file_inputs("v10", {"ws10", "wd10"})
+    assert file_inputs("u10", {"u10", "v10", "ws10"}) == ("u10",)
+    assert file_inputs("t2m", {"ws10"}) == ("t2m",)
+    assert file_inputs("v500", dict(CFG.product("hrdps").model.variables)) == ("ws500", "wd500")
+    assert file_inputs("v500", dict(CFG.product("gdps").model.variables)) == ("v500",)
 
 
 def test_gdps_precip_type_is_the_largest_six_hour_amount():

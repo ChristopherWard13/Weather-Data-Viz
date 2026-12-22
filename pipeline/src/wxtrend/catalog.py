@@ -21,7 +21,7 @@ worked out from each member's own messages before the mean is taken.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 import numpy as np
@@ -82,18 +82,19 @@ GRIB_KEYS: dict[str, tuple[str, str, float | None]] = {
     "cfrzr": ("cfrzr", "surface", None),
 }
 
-# Per-file sources (GDPS, ICON) put one message in each file, so the file says
+# Per-file sources (GDPS, HRDPS, ICON) put one message in each file, so the file says
 # which variable it holds (the model's source.variables), and their variables
 # are named here rather than in GRIB_KEYS. Each message is checked against its
 # variable's WMO parameter (discipline, category, number: any of these), level
 # and time window (FILE_WINDOWS), which, unlike ecCodes' shortNames, don't depend
 # on ecCodes' tables: GDPS's 6-h total decodes as shortName "unknown". The
 # window tells a 6-h bucket from a running total of the same parameter (GDPS
-# publishes both, and they differ by up to 52 mm at F006). Accumulations are
+# publishes both, and they differ by up to 52 mm at F006; HRDPS's agree there). Accumulations are
 # amounts in kg m-2 (mm) even where the parameter is a rate (kg m-2 s-1)
-# accumulated over the step: GDPS's ice pellets and ICON's totals. Checked
+# accumulated over the step: GDPS's and HRDPS's ice pellets and ICON's totals. Checked
 # 2026-10-14: GDPS's four typed 6-h amounts sum to its total within 0.03 mm,
 # and ICON's rain and snow to its tot_prec within 0.003 mm, at every point.
+# HRDPS's four sum to its total within 0.006 mm (2026-12-22 00Z, F006, F009, F024).
 FILE_KEYS: dict[str, tuple[tuple[tuple[int, int, int], ...], str, float | None, str]] = {
     "t2m": (((0, 0, 0),), "heightAboveGround", 2, "instant"),
     "d2m": (((0, 0, 6),), "heightAboveGround", 2, "instant"),
@@ -103,13 +104,20 @@ FILE_KEYS: dict[str, tuple[tuple[tuple[int, int, int], ...], str, float | None, 
     "v250": (((0, 2, 3),), "isobaricInhPa", 250, "instant"),
     "u500": (((0, 2, 2),), "isobaricInhPa", 500, "instant"),
     "v500": (((0, 2, 3),), "isobaricInhPa", 500, "instant"),
-    "gh500": (((0, 3, 5),), "isobaricInhPa", 500, "instant"),  # GDPS: gpm
+    # HRDPS's winds: speed, and direction from true north (SPEED_DIRECTION)
+    "ws10": (((0, 2, 1),), "heightAboveGround", 10, "instant"),
+    "wd10": (((0, 2, 0),), "heightAboveGround", 10, "instant"),
+    "ws250": (((0, 2, 1),), "isobaricInhPa", 250, "instant"),
+    "wd250": (((0, 2, 0),), "isobaricInhPa", 250, "instant"),
+    "ws500": (((0, 2, 1),), "isobaricInhPa", 500, "instant"),
+    "wd500": (((0, 2, 0),), "isobaricInhPa", 500, "instant"),
+    "gh500": (((0, 3, 5),), "isobaricInhPa", 500, "instant"),  # GDPS, HRDPS: gpm
     "z500": (((0, 3, 4),), "isobaricInhPa", 500, "instant"),  # ICON: geopotential (m2 s-2), not height
     "t850": (((0, 0, 0),), "isobaricInhPa", 850, "instant"),
     "prmsl": (((0, 3, 1),), "meanSea", None, "instant"),
-    "i10fg": (((0, 2, 22),), "heightAboveGround", 10, "instant"),  # GDPS: instantaneous gust
+    "i10fg": (((0, 2, 22),), "heightAboveGround", 10, "instant"),  # GDPS, HRDPS: instantaneous gust
     "vmax10": (((0, 2, 22),), "heightAboveGround", 10, "last_hour"),  # ICON: maximum in the last hour
-    # GDPS's 6-h buckets: total, rain, snow, ice pellets, freezing rain
+    # GDPS's and HRDPS's 6-h buckets: total, rain, snow, ice pellets, freezing rain
     "tp6": (((0, 1, 8),), "surface", None, "6h"),
     "rain6": (((0, 1, 65),), "surface", None, "6h"),
     "sf6": (((0, 1, 66),), "surface", None, "6h"),
@@ -120,6 +128,28 @@ FILE_KEYS: dict[str, tuple[tuple[tuple[int, int, int], ...], str, float | None, 
     "snow_gsp": (((0, 1, 56),), "surface", None, "since_t0"),
     "snow_con": (((0, 1, 55),), "surface", None, "since_t0"),
 }
+
+# Earth-relative wind components a per-file source can give as speed and direction
+# instead: recipe input -> the (speed, direction) files. HRDPS's grid is rotated and
+# its UGRD/VGRD follow the grid, but its WDIR is from true north: on 2026-12-22 00Z,
+# F000 and F006, it agreed with UGRD/VGRD rotated to earth within 0.12 degrees on
+# average (0.9 at most, winds over 5 m/s) at 10 m, 250 and 500 mb, and with the
+# unrotated components only to 23-29 (54 at most). The adapter makes u and v from
+# them on the source grid, since directions can't be averaged across north.
+SPEED_DIRECTION: dict[str, tuple[str, str]] = {
+    "u10": ("ws10", "wd10"), "v10": ("ws10", "wd10"),
+    "u250": ("ws250", "wd250"), "v250": ("ws250", "wd250"),
+    "u500": ("ws500", "wd500"), "v500": ("ws500", "wd500"),
+}
+
+
+def file_inputs(var: str, published: Collection[str]) -> tuple[str, ...]:
+    """The FILE_KEYS files a recipe's input is read from: its own, or its wind's speed and
+    direction where the source's files (``published``) have those instead."""
+    if var not in published and var in SPEED_DIRECTION:
+        return SPEED_DIRECTION[var]
+    return (var,)
+
 
 # What FILE_KEYS' windows mean: the ecCodes stepType, and the (start, end) step
 # in hours of a message valid at step f
@@ -389,6 +419,13 @@ GDPS: dict[str, Recipe] = {
     "snow": recipe(("sf6",), lambda g, _: {"sf": mm_to_in(np.clip(g["sf6"], 0, None))}),  # its own 6-h snow
 }
 
+# ------------------------------------------------------------------ HRDPS (rotated lat/lon, 2.5 km)
+
+# GDPS's files under other names (checked 2026-12-22): heights in gpm, an instantaneous
+# gust beside GUST-Max and GUST-Min, and 6-h amounts of each type (also at the odd 3-h
+# steps: F009's are 3-9 h). Its winds come as speed and direction (SPEED_DIRECTION).
+HRDPS: dict[str, Recipe] = dict(GDPS)
+
 # ------------------------------------------------------------------ ICON (icosahedral, 13 km)
 
 GRAVITY = 9.80665  # m s-2: geopotential to geopotential metres
@@ -519,7 +556,7 @@ RECIPES: dict[str, dict[str, Recipe]] = {
     "aigfs": NOAA_AI, "gefs": GEFS, "aigefs": NOAA_AI, "hgefs": NOAA_AI,
     "ecmwf-ens": ECMWF_ENS,
     "gdps": GDPS, "icon": ICON,
-    "hrrr": HRRR, "rrfs": RRFS,
+    "hrdps": HRDPS, "hrrr": HRRR, "rrfs": RRFS,
 }
 
 

@@ -41,7 +41,7 @@ DTYPES = {"uint8": 255, "uint16": 65535}
 #                   search regex), so recipes can read other steps of the run.
 #                   Files on NOMADS are paced and read in one multi-range GET;
 #                   elsewhere (AWS) each merged byte range is its own request
-#   msc_files       MSC's Datamart (GDPS): one GRIB2 file per variable and hour,
+#   msc_files       MSC's Datamart (GDPS, HRDPS): one GRIB2 file per variable and hour,
 #                   no index; the model maps each variable to its file
 #   dwd_icon        DWD's open data (ICON): as msc_files, but each file is on
 #                   ICON's icosahedral grid, whose cell coordinates come from
