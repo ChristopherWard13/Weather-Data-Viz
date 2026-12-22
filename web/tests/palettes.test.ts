@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  binOf, brownGreen, buildLut, lutIndex, PRECIP_DRY, PTYPE_COLORS, qpfBin, QPF_BINS, QPF_TOTAL_BINS, QPF_TOTAL_COLORS, redBlue, rgbaOf,
+  binOf, brownGreen, buildLut, lutIndex, PRECIP_DRY, PTYPE_COLORS, qpfBin, QPF_BINS, QPF_TOTAL_BINS, QPF_TOTAL_COLORS, RADAR_BINS, RADAR_COLORS, redBlue, rgbaOf,
   JET_KT, SNOW_BINS, SNOW_COLORS, stopsColor, T850_C, TEMP_F, tickStep, WIND_KT,
 } from "../src/palettes";
 
@@ -135,6 +135,18 @@ describe("totals and snowfall palettes (Phase 3.8)", () => {
       expect(deltaE(rgbOf(colors[0]), rgbOf(PRECIP_DRY))).toBeGreaterThanOrEqual(20);
     });
   }
+  it("simulated radar: every bin stands apart from every other, and the lightest from plain ground", () => {
+    expect(RADAR_COLORS).toHaveLength(RADAR_BINS.length);
+    expect(pairs(RADAR_COLORS, (c) => c)).toBeGreaterThanOrEqual(32);
+    expect(pairs(RADAR_COLORS, deut)).toBeGreaterThanOrEqual(19);
+    expect(deltaE(rgbOf(RADAR_COLORS[0]), rgbOf(PRECIP_DRY))).toBeGreaterThanOrEqual(29);
+  });
+  it("simulated radar: the hues radar maps use", () => {
+    const at = (dbz: number) => rgbOf(RADAR_COLORS[binOf(RADAR_BINS, dbz)]);
+    for (const [dbz, top] of [[15, 2], [25, 1], [30, 1], [50, 0], [55, 0]] as const) expect(Math.max(...at(dbz)), `${dbz} dBZ`).toBe(at(dbz)[top]);
+    expect(at(35)[2]).toBeLessThan(120); // yellow
+    expect(binOf(RADAR_BINS, 4.5)).toBe(-1);
+  });
   it("bins by lower edge", () => {
     expect(binOf(SNOW_BINS, 0.05)).toBe(-1);
     expect(binOf(SNOW_BINS, 0.1)).toBe(0);

@@ -3,7 +3,7 @@ import { fmtSigned } from "../colorbar";
 import { buildLut, DEWPT_F, redBlue, stopsColor, TEMP_F } from "../palettes";
 import { otherTemp, tempQ, ticksIn, type Units } from "../units";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, extreme, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
+import { band, extreme, given, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
 
 const tempColor = stopsColor(TEMP_F);
 const dewColor = stopsColor(DEWPT_F);
@@ -114,7 +114,7 @@ export const temp: ViewDef = {
     const t = trend(inp, field, name, "t2m", redBlue, q);
     const old = band(inp.old, field, name);
     const stats = [];
-    const dDeg = (v: number) => `${fmtSigned(v * q.scale)}${q.unit}`;
+    const dDeg = (d: number) => given(d, (v) => `${fmtSigned(v * q.scale)}${q.unit}`);
     if (t.d) {
       const up = extreme(t.d, inp, 1), down = extreme(t.d, inp, -1);
       stats.push(statRow("Most warming", dDeg(up.v), up, "pos"));

@@ -118,6 +118,7 @@ export function drawBarbs(
       const s = sampleAt(x, y);
       if (!s) continue;
       const v = field.speed[s.k];
+      if (Number.isNaN(v) || Number.isNaN(field.dir[s.k])) continue; // no wind there
       if (field.minSpeed !== undefined && v < field.minSpeed) continue;
       drawBarb(ctx, x, y, screenBearing(proj, s.lon, s.lat, field.dir[s.k]), v, size);
     }

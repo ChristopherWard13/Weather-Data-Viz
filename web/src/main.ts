@@ -1,15 +1,17 @@
 import "./styles.css";
 import {
-  config, DEFAULT_PRODUCT, gridCovers, productById, regionById, regionDepth,
+  config, DEFAULT_PRODUCT, productById, regionById, regionDepth,
   type ProductConfig, type RegionConfig,
 } from "./config";
 import { loadManifest, productBase } from "./manifest";
-import { FrameCache, frameEvents, FrameUnavailable } from "./frames";
+import { beginScreen, FrameCache, frameEvents, FrameUnavailable } from "./frames";
+import { Memo } from "./memo";
+import { fallbackFor, offersIn, reaches, regionWith, sameModel, siblingIn, type Offer } from "./offer";
 import { frameQueue } from "./fetchqueue";
 import { chipRun } from "./freshness";
 import { pairFor, type FramePair } from "./alignment";
 import {
-  cycleLabel, hasHour, hoursFor, hoursOf, loadFields, planFrame, totalsGap, viewModeOf,
+  covers, cycleLabel, fitHour, hasHour, hoursFor, hoursOf, loadFields, planFrame, totalsGap, viewModeOf,
   type FramePlan, type Product, type Source, type TotalGap,
 } from "./sources";
 import { PERIODS, type Window } from "./accum";
@@ -22,12 +24,12 @@ import {
 import {
   addHours, dayLabel, fhrLabel, fmtDay, fmtLocal, fmtStamp, fmtTime, fmtValid, fmtZ, parseRunId, runId, ZONES, zoneById, type Zone,
 } from "./time";
-import { axisOf, clip, coverage, dayTicks, daysWindow, hoursBetween, type Axis, type Span } from "./timeaxis";
+import { axisOf, clip, coverage, dayTicks, daysWindow, hoursBetween, timesEvery, type Axis, type Span } from "./timeaxis";
 import { FPS_OPTIONS, loadPrefs, savePrefs, type DisplayPrefs } from "./prefs";
 import { parsePresent, Presentation, type SavedLayout } from "./present";
 import { fieldName } from "./slot";
-import { fmtLatLon, trendLimits } from "./views/util";
-import { FIELD_ITEMS, fieldItem, missingNoun, overlayFields, requiredFields, strictVariable, viewById, type FieldItem } from "./views";
+import { fmtLatLon, readoutRows, trendLimits } from "./views/util";
+import { FIELD_ITEMS, fieldItem, offeredItems, missingNoun, overlayFields, requiredFields, strictVariable, viewById, type FieldItem } from "./views";
 import type { Mode, Row, Scene, Sides, ViewDef, ViewId, ViewInputs } from "./views/types";
 import type { Bands, Manifest } from "./types";
 
@@ -99,23 +101,22 @@ function productUrl(id: string): string {
   return productBase(import.meta.env.VITE_DATA_BASE, id, document.baseURI);
 }
 
-/** Decoded frames each model keeps (a field's frame is about 425 KB decoded): a whole loop of the busiest views fits. */
-const FRAME_CAPACITY = 400;
-
 /** Touch screens: a fast drag preloads twelve steps each way, not the whole run, to spare phone data. */
 const TOUCH = window.matchMedia("(pointer: coarse)").matches;
 
 async function loadProduct(cfg: ProductConfig): Promise<Product> {
   const manifest = await loadManifest(productUrl(cfg.id));
   if (!manifest.latest || manifest.runs.length === 0) throw new Error("no processed runs yet");
-  return { cfg, manifest, frames: new FrameCache(manifest, productUrl(cfg.id), FRAME_CAPACITY) };
+  return { cfg, manifest, frames: new FrameCache(manifest, productUrl(cfg.id)) };
 }
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 class App {
   private prefs = new Map<ViewId, ViewPrefs>();
-  private memo = new Map<string, unknown>();
+  private memo = new Memo();
+  /** The sidebar's fields: those some configured model outputs. */
+  private items = offeredItems();
   private token = 0;
   /** The newest render drawn: a scrub draws frames as they arrive, but never an older one over a newer. */
   private drawn = 0;
@@ -139,6 +140,8 @@ class App {
   private display: DisplayPrefs = loadPrefs();
   /** The scrubber's valid-time axis: every model's latest run, and the run shown. */
   private axis!: Axis;
+  /** The product on screen with the longest step between frames, which sets the loop's pace. */
+  private paced!: Product;
   /** A total's first missing 6-h amount among the runs it sums: the axis ends before it. */
   private gap: TotalGap | null = null;
   /** The loop's valid times, or null for the shown model's whole range on the scrubber. */
@@ -192,8 +195,10 @@ class App {
     };
     this.buildStaticControls();
     this.buildProductControls();
+    // The model first: a link's time becomes an hour of the run that's shown
+    this.ensureShowable();
     this.resolveLinkTime();
-    this.ensureUsableProduct();
+    this.noteLostPartner();
     this.applyShadingDefault();
     this.applyFocus();
     this.bindEvents();
@@ -303,6 +308,14 @@ class App {
       this.axis = { ...this.axis, end: this.gap.reach < this.axis.start ? this.axis.start : this.gap.reach };
     }
     this.week = daysWindow(this.axis, new Date(), this.zone, 7);
+    // A loop shows only times every map on screen has: beside a 6-hourly model, a 3-hourly one plays every 6 h
+    this.paced = shown.reduce((a, b) => (b.cfg.fhr.step > a.cfg.fhr.step ? b : a));
+  }
+
+  /** The loop's valid times: the frames of the model on screen with the longest step. */
+  private loopTimes(loop = this.loopSpan()): Date[] {
+    const times = timesEvery(loop, this.paced.cfg.fhr.step, parseRunId(this.paced.manifest.latest!));
+    return times.length ? times : [loop.start];
   }
 
   /** The part of the axis on the scrubber: all of it, or Days 1–7 when zoomed. */
@@ -336,44 +349,60 @@ class App {
 
   // ---------------------------------------------------------------- models
 
-  /**
-   * Why a product can't show the selected field (and a strict shading's, like
-   * snowfall) in the focused region, or null if it can.
-   */
-  private hiddenReason(id: string, region = this.region, s: Pick<ViewState, "view" | "variable"> = this.state): string | null {
-    if (this.failed.has(id)) return "data couldn't be loaded";
-    const p = this.products.get(id)!;
-    if (!requiredFields(s.view, s.variable).every((f) => f in p.manifest.fields)) return `no ${missingNoun(s.view, s.variable).short} output`;
-    if (!gridCovers(p.cfg.grid, region.box)) return `doesn't cover ${region.label}`;
-    return null;
+  /** What keeps a product from showing a field (and a strict shading's, like snowfall) anywhere, or null. */
+  private lacks = (p: ProductConfig, s: Pick<ViewState, "view" | "variable"> = this.state): string | null => {
+    if (this.failed.has(p.id)) return "data couldn't be loaded";
+    const fields = this.products.get(p.id)!.manifest.fields;
+    return requiredFields(s.view, s.variable).every((f) => f in fields) ? null : `no ${missingNoun(s.view, s.variable).short} output`;
+  };
+
+  /** Every model for a region and field: the product to show, or why there's none. */
+  private offers(region = this.region, s: Pick<ViewState, "view" | "variable"> = this.state): Offer[] {
+    return offersIn(region, (p) => this.lacks(p, s));
   }
 
-  /** Products that output the field and cover the region, in model-bar order. */
+  /** Products that output the field and cover the region (one per model), in model-bar order. */
   private usable(region = this.region, s: Pick<ViewState, "view" | "variable"> = this.state): string[] {
-    return config.products.map((p) => p.id).filter((id) => !this.hiddenReason(id, region, s));
+    return this.offers(region, s).flatMap((o) => o.id ?? []);
   }
 
-  /** Where a dropped model goes: the first usable one in its group, otherwise GFS (or the first usable). */
-  private fallbackFor(id: string, usable: string[]): string | undefined {
-    const group = productById(id)!.group;
-    return usable.find((u) => productById(u)!.group === group)
-      ?? (usable.includes(DEFAULT_PRODUCT) ? DEFAULT_PRODUCT : usable[0]);
+  /**
+   * Never show what no model has here: if none outputs the field for the region,
+   * move (`move` says which gives way), then if the current model can't show
+   * it, switch to another. Says what changed; a model's own product for the
+   * region (RRFS over Hawaii) isn't a change worth a banner.
+   */
+  private ensureShowable(move: "region" | "field" = "region"): void {
+    const moved = this.usable().length ? "" : this.moveToOffered(move);
+    const next = fallbackFor(this.state.product, this.usable());
+    let why = "";
+    if (next && next !== this.state.product) {
+      const name = this.cfg.name, nextName = productById(next)!.name;
+      const lack = this.lacks(this.cfg);
+      if (!sameModel(next, this.state.product)) {
+        why = lack?.startsWith("no ")
+          ? `${name} doesn't output ${missingNoun(this.state.view, this.state.variable).noun}, so this shows ${nextName}.`
+          : `${name} ${lack ?? `doesn't cover ${this.region.label}`}, so this shows ${nextName}.`;
+      }
+      const had = this.notice, late = this.switchProduct(next);
+      if (!why) this.notice = had; // the same model: a pinned run's banner still holds
+      if (late) why = [why, late].filter(Boolean).join(" ");
+    }
+    const text = [moved, why].filter(Boolean).join(" ");
+    if (text) this.notice = { text, clearOn: "any" };
   }
 
-  /** If the current model can't show this field and region, switch to another and say why. */
-  private ensureUsableProduct(): void {
-    const id = this.state.product;
-    const why = this.hiddenReason(id);
-    if (!why) return;
-    const next = this.fallbackFor(id, this.usable());
-    if (!next) return;
-    const name = this.cfg.name;
-    const nextName = productById(next)!.name;
-    const text = why.startsWith("no ")
-      ? `${name} doesn't output ${missingNoun(this.state.view, this.state.variable).noun}, so this shows ${nextName}.`
-      : `${name} ${why}, so this shows ${nextName}.`;
-    this.switchProduct(next);
-    this.notice = { text, clearOn: "any" };
+  /** Go to a region that has the field, or a field the region has; returns what to say about it. */
+  private moveToOffered(move: "region" | "field"): string {
+    const { noun } = missingNoun(this.state.view, this.state.variable), from = this.region.label;
+    const to = move === "region" ? regionWith((p) => this.lacks(p)) : null;
+    if (to) {
+      this.state = { ...this.state, region: to.id };
+      return `No model here has ${noun} for ${from}, so this shows ${to.label}.`;
+    }
+    const d = viewDefaults("precip");
+    this.state = { ...this.state, view: "precip", ...d, mode: this.state.mode === "compare" ? "compare" : d.mode };
+    return `No model here has ${noun} for ${from}, so this shows precipitation.`;
   }
 
   /**
@@ -392,8 +421,17 @@ class App {
   /** The model compare mode puts beside the current one: the chosen one if usable, else the first usable other. */
   private get compareId(): string | null {
     const others = this.compareCandidates();
-    if (this.state.compare && others.includes(this.state.compare)) return this.state.compare;
-    return others[0] ?? null;
+    return siblingIn(this.state.compare, others) ?? others[0] ?? null;
+  }
+
+  /** Says so when the region, not the field, drops the model picked to compare with. */
+  private noteLostPartner(): void {
+    const s = this.state, want = productById(s.compare);
+    if (s.mode !== "compare" || !want || this.notice || sameModel(want.id, s.product)) return;
+    const now = this.compareId;
+    if (!now || sameModel(now, want.id)) return;
+    if (config.products.some((p) => p.model === want.model && reaches(p, this.region))) return;
+    this.notice = { text: `${want.name} doesn't cover ${this.region.label}, so this compares with ${productById(now)!.name}.`, clearOn: "any" };
   }
 
   // ---------------------------------------------------------------- controls
@@ -407,12 +445,12 @@ class App {
       head.className = "fields-group";
       head.textContent = group;
       list.appendChild(head);
-      for (const it of FIELD_ITEMS.filter((i) => i.group === group)) {
+      for (const it of this.items.filter((i) => i.group === group)) {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "field-item";
         b.dataset.item = it.id;
-        b.title = `${it.label} (${FIELD_ITEMS.indexOf(it) + 1})`;
+        b.title = `${it.label} (${this.items.indexOf(it) + 1})`;
         b.innerHTML = `<span class="fi-name">${it.label}</span><span class="fi-sub">${it.sub}</span>`;
         list.appendChild(b);
       }
@@ -614,46 +652,59 @@ class App {
     const s = this.state;
     if (s.valid) {
       const want = Math.round((parseRunId(s.valid).getTime() - parseRunId(this.run).getTime()) / 3600e3);
-      const fhr = this.fitHour(want);
-      if (fhr !== want && !this.notice) {
-        this.notice = {
-          text: `${this.cfg.name}'s ${fmtTime(parseRunId(this.run))} run doesn't cover ${fmtValid(parseRunId(s.valid), this.zone)}; showing ${fhrLabel(fhr)} instead.`,
-          clearOn: "any",
-        };
+      s.fhr = fitHour(this.product, want);
+      const late = this.timeNote(want, s.fhr);
+      // Beside another change it's one banner; a pinned run's own banner stays as it is
+      if (late && (!this.notice || this.notice.clearOn === "any")) {
+        this.notice = { text: [this.notice?.text, late].filter(Boolean).join(" "), clearOn: "any" };
       }
-      s.fhr = fhr;
     } else {
-      s.fhr = this.fitHour(s.fhr);
+      s.fhr = fitHour(this.product, s.fhr);
     }
     s.valid = null;
     if (!this.cfg.lags.includes(s.lag)) s.lag = this.cfg.defaultLag;
   }
 
-  /** The product's hour nearest `fhr`, inside its range. */
-  private fitHour(fhr: number): number {
-    const { min, max, step } = this.hours;
-    return Math.min(max, Math.max(min, min + Math.round((fhr - min) / step) * step));
+  /** What to say when hour `want` of the run shown isn't one it has, so `fhr` is shown; "" when it is. */
+  private timeNote(want: number, fhr: number): string {
+    if (want === fhr) return "";
+    const init = parseRunId(this.run), t = fmtValid(addHours(init, want), this.zone), name = this.cfg.name;
+    return covers(this.product, want)
+      ? `${name} has a frame every ${this.cfg.fhr.step} h, none at ${t}; showing ${fmtValid(addHours(init, fhr), this.zone)}.`
+      : `${name}'s ${fmtTime(init)} run doesn't cover ${t}; showing ${fhrLabel(fhr)} instead.`;
   }
 
   /**
-   * Show another product at the same valid time: its latest run, at the hour
-   * nearest the time on screen (clamped to its range, with a note).
+   * Show another product at the same valid time: its latest run (or the
+   * pinned one, for the same model's product of another region).
+   *
+   * Between models of one grid the time stays put even where the new one
+   * doesn't reach it: the empty map says where it ends. Between a global and a
+   * regional model that would be most switches (a 48-h model, or a time
+   * between a 6-hourly model's frames), so the nearest frame shows instead;
+   * the note to go with it is returned.
    */
-  private switchProduct(id: string): void {
+  private switchProduct(id: string): string {
     const next = this.products.get(id);
-    if (!next || id === this.state.product) return;
-    const valid = this.valid;
+    if (!next || id === this.state.product) return "";
+    const { valid, product: was } = this;
+    const pinned = this.state.run;
+    const run = pinned && sameModel(id, was.cfg.id) && next.manifest.runs.some((r) => r.id === pinned) && pinned !== next.manifest.latest ? pinned : null;
     this.product = next;
     this.a.setGrid(next.manifest.grid);
     this.applyFocus();
     this.a.map.resize();
     this.notice = null;
-    this.state = { ...this.state, product: id, run: null };
+    this.state = { ...this.state, product: id, run };
     this.buildProductControls();
-    // The valid time stays put, even where this model's run doesn't reach it
-    this.state.fhr = hoursBetween(parseRunId(next.manifest.latest!), valid);
     if (!next.cfg.lags.includes(this.state.lag)) this.state.lag = next.cfg.defaultLag;
     this.applyShadingDefault();
+    const want = hoursBetween(parseRunId(this.run), valid);
+    this.state.fhr = want;
+    // A link's own time is settled after its model (resolveLinkTime)
+    if (this.state.valid || next.cfg.grid === was.cfg.grid) return "";
+    this.state.fhr = fitHour(next, want);
+    return this.timeNote(want, this.state.fhr);
   }
 
   /**
@@ -682,8 +733,9 @@ class App {
   private selectProduct(id: string): void {
     if (id === this.state.product) return;
     this.stopPlay();
-    this.switchProduct(id);
-    if (this.state.compare === id) this.state.compare = null;
+    const late = this.switchProduct(id);
+    if (late) this.notice = { text: late, clearOn: "any" };
+    if (this.state.compare && sameModel(this.state.compare, id)) this.state.compare = null;
     this.update();
   }
 
@@ -773,7 +825,7 @@ class App {
 
   private explain(): string {
     const s = this.state, v = this.view;
-    if (s.mode !== "compare") return v.explain(s.mode, s.variable, this.display.units, s.period) + this.about();
+    if (s.mode !== "compare") return v.explain(s.mode, s.variable, this.display.units, s.period, this.manifest.grid.dlon) + this.about();
     const a = this.cfg.name, b = this.compareId ? productById(this.compareId)!.name : "the other model";
     const runs = s.compareRun === "latest"
       ? "each from its newest run that reaches it"
@@ -782,19 +834,19 @@ class App {
       // Precipitation says what's subtracted: its period and, for snow, the ratio
       const noun = s.view === "precip" ? fieldName(s).toLowerCase() : this.item.diffNoun ?? missingNoun(s.view, s.variable).noun;
       const window = s.view === "precip" && s.period !== "6h" ? " Both are summed over the same hours, from the newer of the two runs." : "";
-      return `<p><strong>Shading:</strong> ${a}'s ${noun} minus ${b}'s, both valid at the same time, ${runs}.${window}</p>
+      return `<p><strong>Shading:</strong> ${a}'s ${noun} minus ${b}'s, both valid at the same time, ${runs}.${window}${v.diffNote ? ` ${v.diffNote}` : ""}</p>
         ${s.view === "precip" // shaded brown to green, as its trend is
           ? `<p class="legend-row"><span class="sw green"></span> ${a} more <span class="sw brown"></span> ${b} more</p>`
           : `<p class="legend-row"><span class="sw red"></span> ${a} higher <span class="sw blue"></span> ${b} higher</p>`}` + this.about();
     }
     return `<p><strong>Side by side:</strong> ${a} (left) and ${b} (right) at the same valid time, ${runs}.</p>` +
-      v.explain("fcst", s.variable, this.display.units, s.period) + this.about();
+      v.explain("fcst", s.variable, this.display.units, s.period, this.manifest.grid.dlon) + this.about();
   }
 
   private bindEvents(): void {
     $("field-list").addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
-      const it = b && FIELD_ITEMS.find((i) => i.id === b.dataset.item);
+      const it = b && this.items.find((i) => i.id === b.dataset.item);
       if (it) {
         this.setField(it);
         closeSheets();
@@ -824,7 +876,7 @@ class App {
       this.stopPlay();
       if (this.notice?.clearOn === "any") this.notice = null;
       this.state = { ...this.state, variable: v };
-      this.ensureUsableProduct(); // Snow on a model without snowfall switches model, as a field would
+      this.ensureShowable(); // Snow on a model without snowfall switches model, as a field would
       this.update();
     });
     radio("acc", (v) => this.set({ period: v as ViewState["period"] }));
@@ -893,7 +945,7 @@ class App {
         if (parent) this.setRegion(parent);
         return;
       }
-      // Shift+←/→ steps a day, also from the scrubber (which would otherwise step 6 h)
+      // Shift+←/→ steps a day, also from the scrubber (which would otherwise take one step)
       if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && (e.target as HTMLElement).id === "fhr") {
         this.step(e.key === "ArrowLeft" ? -1 : 1, 24);
         e.preventDefault();
@@ -902,7 +954,7 @@ class App {
       // Form controls (including the slider) handle their own arrow keys.
       if (["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement).tagName)) return;
       const n = Number(e.key);
-      if (n >= 1 && n <= FIELD_ITEMS.length) this.setField(FIELD_ITEMS[n - 1]);
+      if (n >= 1 && n <= this.items.length) this.setField(this.items[n - 1]);
       else if (e.key === "ArrowLeft") this.step(-1, e.shiftKey ? 24 : undefined);
       else if (e.key === "ArrowRight") this.step(1, e.shiftKey ? 24 : undefined);
       else if (e.key === "Home") this.setValid(this.window.start);
@@ -940,8 +992,10 @@ class App {
     const mode = s.mode === "compare" ? "compare" : prefs.mode === "compare" ? viewById(it.view).defaultMode : prefs.mode;
     this.notice = null;
     const variable = it.variable || ("variable" in prefs ? prefs.variable : s.variable);
+    const region = s.region;
     this.state = { ...s, view: it.view, variable, overlays: prefs.overlays, mode };
-    this.ensureUsableProduct();
+    this.ensureShowable();
+    if (this.state.region !== region) this.applyFocus();
     this.applyShadingDefault();
     this.update();
   }
@@ -951,12 +1005,14 @@ class App {
     const r = regionById(id);
     if (!r || id === this.state.region) return;
     if (this.notice?.clearOn === "any") this.notice = null;
-    const product = this.state.product;
+    const { product, view } = this.state, compare = this.state.mode === "compare" ? this.compareId : null;
     this.state = { ...this.state, region: id };
-    this.ensureUsableProduct();
+    this.ensureShowable("field");
+    this.noteLostPartner();
     this.applyFocus();
-    // A new model, or an empty map whose banner says where the run ends: draw it all again
-    if (this.state.product !== product || !this.covered) {
+    // Another model on either side or another field, or an empty map whose banner says where the run ends: draw it all again
+    if (this.state.product !== product || this.state.view !== view || !this.covered
+      || (this.state.mode === "compare" && this.compareId !== compare)) {
       this.update();
       return;
     }
@@ -1011,8 +1067,8 @@ class App {
     }
     this.playing = true;
     $("play").setAttribute("aria-pressed", "true");
-    const loop = this.loopSpan();
-    if (this.valid < loop.start || this.valid > loop.end) this.setValid(loop.start, true);
+    const times = this.loopTimes();
+    if (this.valid < times[0] || this.valid > times[times.length - 1]) this.setValid(times[0], true);
     void this.runLoop(++this.playGen);
   }
 
@@ -1026,13 +1082,13 @@ class App {
       let stepAt = performance.now();
       await this.lastRender;
       while (gen === this.playGen) {
-        const loop = this.loopSpan();
-        const hold = this.valid >= loop.end ? LOOP_HOLD_MS : 0;
+        const last = this.loopTimes().at(-1)!;
+        const hold = this.valid >= last ? LOOP_HOLD_MS : 0;
         await sleep(stepAt + 1000 / this.display.fps + hold - performance.now());
         if (gen !== this.playGen) return;
         stepAt = performance.now();
-        const next = addHours(this.valid, this.axis.step);
-        this.setValid(next > loop.end || this.valid < loop.start ? loop.start : next, true);
+        const times = this.loopTimes();
+        this.setValid((this.valid >= times[0] && times.find((t) => t > this.valid)) || times[0], true);
         await this.lastRender;
       }
     } finally {
@@ -1124,10 +1180,9 @@ class App {
   /** What "Preload loop" fetches, for each valid time in the loop: every field the view draws, from every run it draws. */
   private loopFrames(): { frames: FrameCache; run: string; field: string; fhr: number }[] {
     const out = new Map<string, { frames: FrameCache; run: string; field: string; fhr: number }>();
-    const loop = this.loopSpan();
     const init = parseRunId(this.run);
     const { min, max } = this.hours;
-    for (let t = loop.start; t <= loop.end; t = addHours(t, this.axis.step)) {
+    for (const t of this.loopTimes()) {
       const fhr = hoursBetween(init, t);
       if (fhr < min || fhr > max) continue;
       const plan = this.plan(pairFor(init, fhr, this.state.lag));
@@ -1182,7 +1237,7 @@ class App {
     const worker = async () => {
       while (queue.length && gen === this.preloadGen) {
         const j = queue.shift()!;
-        await j.frames.get(j.run, j.field, j.fhr).catch(() => {});
+        await j.frames.get(j.run, j.field, j.fhr, true, false).catch(() => {});
         done++;
         if (gen === this.preloadGen) progress();
       }
@@ -1212,22 +1267,24 @@ class App {
     $("open-fields").textContent = `Fields: ${item.label}`;
 
     // Model bar: only usable chips; groups with none collapse; a note says who's missing
-    const hidden = new Map<string, string[]>();
+    const offers = this.offers();
+    const shown = new Set(offers.map((o) => o.id));
     for (const group of $("modelbar").querySelectorAll<HTMLElement>(".mgroup")) {
       let any = false;
       for (const b of group.querySelectorAll<HTMLButtonElement>("button")) {
-        const id = b.dataset.value!;
-        const why = this.hiddenReason(id);
-        b.hidden = !!why;
-        any ||= !why;
-        if (why) hidden.set(why, [...(hidden.get(why) ?? []), productById(id)!.name]);
+        b.hidden = !shown.has(b.dataset.value!);
+        any ||= !b.hidden;
       }
       group.hidden = !any;
     }
     setPressed($("modelbar"), s.product);
+    const hidden = new Map<string, string[]>();
+    for (const o of offers) if (o.why) hidden.set(o.why, [...(hidden.get(o.why) ?? []), o.name]);
     $("model-note").textContent = hidden.size
       ? `Not shown: ${[...hidden].map(([why, names]) => `${names.join(", ")} (${why})`).join("; ")}`
       : "";
+    $("keys-last").textContent = String(this.items.length);
+    $("keys-step").textContent = `${this.axis.step} h`;
 
     $<HTMLSelectElement>("region").value = s.region;
     const path: RegionConfig[] = [];
@@ -1282,6 +1339,12 @@ class App {
     if (s.mode === "compare" && !this.compareId) {
       s.mode = this.view.defaultMode;
       this.notice = { text: `No other model outputs ${missingNoun(s.view, s.variable).noun} here, so there's nothing to compare.`, clearOn: "any" };
+    }
+    // A difference needs one grid: a link or a change of model can ask for one across two
+    if (s.mode === "compare" && s.compareView === "diff" && productById(this.compareId)!.grid !== this.cfg.grid) {
+      s.compareView = "side";
+      const text = `${this.cfg.name} and ${productById(this.compareId)!.name} are on different grids, so there's no difference map; showing them side by side.`;
+      this.notice = { text: [this.notice?.text, text].filter(Boolean).join(" "), clearOn: "any" };
     }
     if (!fromPlay) {
       this.syncChrome();
@@ -1348,6 +1411,7 @@ class App {
 
     const spinner = $("spinner");
     const spinTimer = window.setTimeout(() => (spinner.hidden = false), 120);
+    beginScreen();
     const load = (src: Source | null, ids: string[]) => (src ? loadFields(src, ids, plan) : Promise.resolve([]));
     const [curRes, oldRes, bRes] = await Promise.all([load(cur, needsCur), load(older, needsOld), load(bSource, needsB)]);
     window.clearTimeout(spinTimer);
@@ -1375,7 +1439,14 @@ class App {
       frame = "no-frame";
       const c = this.coverageOf();
       const before = pair.valid < c.start, edge = before ? c.start : c.end;
-      banner = {
+      // Between a 6-hourly model's frames, beside a 3-hourly one
+      const near = addHours(pair.currentInit, fitHour(this.product, pair.currentFhr));
+      if (covers(this.product, pair.currentFhr)) banner = {
+        text: `${aName} has a frame every ${this.cfg.fhr.step} h, and none at ${fmtValid(pair.valid, this.zone)}.`,
+        clearOn: "any",
+        action: { label: "Go to its nearest frame", onClick: () => this.setValid(near) },
+      };
+      else banner = {
         text: `${aName}'s ${fmtTime(pair.currentInit)} run ${before ? "starts" : "ends"} at ${fmtValid(edge, this.zone)}.`,
         clearOn: "any",
         action: { label: before ? "Go to its first hour" : "Go to its last hour", onClick: () => this.setValid(edge) },
@@ -1385,9 +1456,11 @@ class App {
       frame = "no-frame";
       const next = addHours(acc.start, acc.period === "total" ? 6 : 24);
       banner = {
-        text: `The ${acc.period === "total" ? "total" : "24-h total"} starts at ${fmtValid(acc.start, this.zone)}${s.mode === "fcst" && !side ? `, where ${aName}'s run starts` : ", where the newest run shown starts"}.`,
+        text: pair.valid > acc.start
+          ? `The first total ends ${fmtValid(addHours(acc.start, 6), this.zone)}: amounts are for 6 hours each, and the newest run shown starts at ${fmtValid(acc.start, this.zone)}.`
+          : `The ${acc.period === "total" ? "total" : "24-h total"} starts at ${fmtValid(acc.start, this.zone)}${s.mode === "fcst" && !side ? `, where ${aName}'s run starts` : ", where the newest run shown starts"}.`,
         clearOn: "any",
-        action: { label: acc.period === "total" ? "Go 6 h later" : "Go 24 h later", onClick: () => this.setValid(next) },
+        action: { label: `Go ${hoursBetween(pair.valid, next)} h later`, onClick: () => this.setValid(next) },
       };
     } else if (!curBands[all.primary]) {
       frame = "no-frame";
@@ -1449,7 +1522,7 @@ class App {
     this.layoutPanels(side, bSource);
     this.drawScene(this.a);
     if (side) this.drawScene(this.b);
-    this.titles(pair, side ? bSource : null, older, bName, covered, acc);
+    this.titles(pair, side ? bSource : null, older, bName, covered, acc, !!bPick?.why.startsWith("its frames"));
     this.syncReadout(pair, covered);
     showBanner(banner, !covered || ((frame === "delta" || frame === "forecast") && frameB !== "no-frame"));
     for (const p of [this.a, this.b]) if (p.pointer) this.hover(p, p.pointer);
@@ -1508,12 +1581,14 @@ class App {
    * names the valid time, which the readout shows, so scrubbing never
    * changes their length enough to rewrap them and move the map.
    */
-  private titles(pair: FramePair, b: Source | null, older: Source | null, bName: string, covered: boolean, acc: Window | null): void {
+  private titles(pair: FramePair, b: Source | null, older: Source | null, bName: string, covered: boolean, acc: Window | null, between: boolean): void {
     const s = this.state, v = this.view;
     $("acc-hint").textContent = [
       acc
         ? acc.period === "total"
-          ? `From ${fmtValid(acc.start, this.zone)}, when the newest run shown starts.`
+          ? acc.hours > 0 && acc.from > acc.start
+            ? `From ${fmtValid(acc.from, this.zone)}, ${hoursBetween(acc.start, acc.from)} h after the newest run shown starts: totals add up 6-hour amounts.`
+            : `From ${fmtValid(acc.start, this.zone)}, when the newest run shown starts.`
           : acc.hours > 0 && acc.hours < 24 ? `${acc.hours} h: the day reaches back before ${fmtValid(acc.start, this.zone)}, when the newest run shown starts.` : ""
         : "",
       this.gap ? `Totals stop at ${fmtValid(this.gap.reach, this.zone)}: ${this.gapText(this.gap)}.` : "",
@@ -1523,7 +1598,7 @@ class App {
     // A total names where it starts: "since Wed 14 Oct 6 AM MT · Wed 12Z"
     const since = acc?.period === "total" ? `since ${fmtValid(acc.from, this.zone)}` : "";
     const run = (name: string, src: Source | null) =>
-      src ? `${name} · init ${fmtTime(parseRunId(src.run))} · ${fhrLabel(src.fhr)}` : `${name} · no run reaches this time`;
+      src ? `${name} · init ${fmtTime(parseRunId(src.run))} · ${fhrLabel(src.fhr)}` : `${name} · ${between ? "no frame at this time" : "no run reaches this time"}`;
     const side = s.mode === "compare" && s.compareView === "side";
     let head: string, runs: string;
     if (s.mode !== "compare") {
@@ -1538,10 +1613,12 @@ class App {
       runs = "";
       $("title-a").textContent = covered
         ? run(this.cfg.name, { product: this.product, run: pair.currentRun, fhr: pair.currentFhr })
-        : `${this.cfg.name} · its ${init} run doesn't reach this time`;
+        : covers(this.product, pair.currentFhr)
+          ? `${this.cfg.name} · no frame at this time (one every ${this.cfg.fhr.step} h)`
+          : `${this.cfg.name} · its ${init} run doesn't reach this time`;
       $("title-b").textContent = run(bName, b);
     }
-    if (!covered && !side) runs = `not in the ${init} run`;
+    if (!covered && !side) runs = covers(this.product, pair.currentFhr) ? `no frame at this time in the ${init} run` : `not in the ${init} run`;
     const line = [runs, since].filter(Boolean).join(" | ");
     $("title").textContent = head;
     $("title-runs").textContent = line;
@@ -1570,14 +1647,7 @@ class App {
       precipType: r.precipType,
       acc: r.acc,
       units: this.display.units,
-      memo: <T,>(key: string, make: () => T): T => {
-        const k = r.prefix + key;
-        if (this.memo.has(k)) return this.memo.get(k) as T;
-        const v = make();
-        this.memo.set(k, v);
-        if (this.memo.size > 300) this.memo.delete(this.memo.keys().next().value!);
-        return v;
-      },
+      memo: (key, make) => this.memo.get(r.prefix + key, make),
     };
     const primary = p === this.a;
     if (r.frame === "no-frame") {
@@ -1641,9 +1711,10 @@ class App {
    */
   private preload(cur: Source, curIds: string[], older: Source | null, oldIds: string[], b: Source | null, bIds: string[]): void {
     const { step, min, max } = this.hours;
-    const perStep = curIds.length + (older ? oldIds.length : 0) + (b ? bIds.length : 0);
+    const perStep = [...curIds, ...(older ? oldIds : []), ...(b ? bIds : [])];
+    const fits = Math.min(cur.product.frames.steps(perStep, 0.6), b ? b.product.frames.steps(bIds, 0.6) : Infinity);
     const whole = this.wholeRun === this.viewKey();
-    const reach = whole ? Math.min(Math.floor((FRAME_CAPACITY * 0.6) / Math.max(1, perStep)), TOUCH ? 24 : Infinity) : 8;
+    const reach = whole ? Math.min(fits, TOUCH ? 24 : Infinity) : 8;
     const steps: number[] = [];
     for (let d = -Math.ceil((cur.fhr - min) / step); cur.fhr + d * step <= max; d++) {
       if (d !== 0 && (whole || Math.abs(d) <= 4)) steps.push(d);
@@ -1674,7 +1745,7 @@ class App {
     }
     const g = p.grid;
     const gi = at.k % g.nx, gj = Math.floor(at.k / g.nx);
-    const rows: Row[] = p.scene.readout(at.k);
+    const rows: Row[] = readoutRows(p.scene.readout(at.k));
     tip.innerHTML =
       `<div class="tt-head">${fmtLatLon(at.lat, at.lon, 2)}</div>` +
       rows.map((r) => `<div><span>${r.label}</span><b class="${r.cls ?? ""}">${r.value}</b></div>`).join("") +

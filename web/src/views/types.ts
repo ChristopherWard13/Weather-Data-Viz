@@ -8,7 +8,7 @@ import type { Box } from "../config";
 import type { Quantity, Units } from "../units";
 import type { Period, Window } from "../accum";
 
-export type ViewId = "jet" | "t2m" | "wind10" | "precip" | "h500" | "t850";
+export type ViewId = "jet" | "t2m" | "wind10" | "precip" | "h500" | "t850" | "radar";
 export type Mode = "fcst" | "trend";
 export type LimitMode = "fixed" | "auto";
 
@@ -139,7 +139,10 @@ export interface ViewDef {
    * valid time (the runs go on the line under it, the time in the readout).
    */
   title(mode: Mode, variable: string, t: TitleInfo): string;
-  explain(mode: Mode, variable: string, units: Units, period?: Period): string;
+  /** `spacing`: the model's display grid, in degrees. */
+  explain(mode: Mode, variable: string, units: Units, period?: Period, spacing?: number): string;
+  /** What a difference map subtracts, when that needs saying. */
+  diffNote?: string;
   scene(inp: ViewInputs): Scene;
 }
 

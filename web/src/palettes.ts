@@ -198,6 +198,20 @@ export const SNOW_COLORS = [
   "#3a2c86", "#5d2a8c", "#7e2386", "#9b1f74", "#8a1650", "#5e0f33",
 ];
 
+/**
+ * Simulated radar (dBZ, each bin's lower edge), in the hues radar maps use:
+ * blues for light echoes, then greens, yellow to orange, reds, magenta. Each hue
+ * runs light to dark and the next starts light again, so a storm's core still
+ * shows where red and green look alike. Any two bins are at least ΔE 32 apart,
+ * 19 with deuteranopia simulated, and the lightest stands ΔE 29 off plain
+ * ground (palettes.test.ts).
+ */
+export const RADAR_BINS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70];
+export const RADAR_COLORS = [
+  "#92ecfe", "#34bafe", "#5666c4", "#9df696", "#02ad39", "#17834b", "#fcfe61",
+  "#ffc501", "#ff9c3e", "#eb2e13", "#ad0026", "#5d0a12", "#d631c0", "#7414ce",
+];
+
 /** Index of the bin `v` falls in (by lower edge), or -1 below the first. */
 export function binOf(bins: number[], v: number): number {
   let b = -1;

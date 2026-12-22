@@ -5,9 +5,10 @@ import type { ProductConfig } from "./config";
 import { FrameUnavailable, type FrameCache } from "./frames";
 import type { FramePair } from "./alignment";
 import type { CompareRun, ViewState } from "./state";
-import { addHours, fhrLabel, fmtTime, parseRunId, runId } from "./time";
+import { addHours, fhrLabel, fmtTime, fmtValid, parseRunId, runId, type Zone } from "./time";
 import { viewById } from "./views";
 import type { FieldNeeds, Mode } from "./views/types";
+import { hoursBetween } from "./timeaxis";
 import type { Bands, Manifest } from "./types";
 
 /** A product with its manifest and frame cache, loaded once per page. */
@@ -38,6 +39,24 @@ export function hasHour(p: Product, f: number): boolean {
   return f >= min && f <= max && (f - min) % step === 0;
 }
 
+/** Is `f` within the product's hours, whether or not it's one of them (between a 6-hourly model's frames)? */
+export function covers(p: Product, f: number): boolean {
+  const { min, max } = hoursOf(p);
+  return f >= min && f <= max;
+}
+
+/** The product's hour nearest `f`, inside its range. */
+export function fitHour(p: Product, f: number): number {
+  const { min, max, step } = hoursOf(p);
+  return Math.min(max, Math.max(min, min + Math.round((f - min) / step) * step));
+}
+
+/** Where a run that doesn't reach a time starts or ends: "ends Fri 16 Oct 12Z". */
+export function frameGap(p: Product, pair: Pick<FramePair, "currentInit" | "currentFhr">, zone: Zone): string {
+  const { min, max } = hoursOf(p), before = pair.currentFhr < min;
+  return `${before ? "starts" : "ends"} ${fmtValid(addHours(pair.currentInit, before ? min : max), zone)}`;
+}
+
 /**
  * The run of `p` to show at a valid time: its newest run that starts at or
  * before it and reaches it, or null.
@@ -56,7 +75,11 @@ export function sourceAt(p: Product, valid: Date): Source | null {
  * picked run. `why` says why there's none.
  */
 export function compareSource(p: Product, pair: FramePair, choice: CompareRun): { src: Source | null; why: string } {
-  if (choice === "latest") return { src: sourceAt(p, pair.valid), why: "no run reaches it" };
+  const between = `its frames are every ${p.cfg.fhr.step} h`;
+  if (choice === "latest") {
+    const reached = p.manifest.runs.some((r) => covers(p, hoursBetween(parseRunId(r.id), pair.valid)));
+    return { src: sourceAt(p, pair.valid), why: reached ? between : "no run reaches it" };
+  }
   const id = choice === "same" ? pair.currentRun : choice;
   const init = parseRunId(id);
   if (!p.manifest.runs.some((r) => r.id === id)) {
@@ -67,7 +90,7 @@ export function compareSource(p: Product, pair: FramePair, choice: CompareRun): 
   }
   const f = Math.round((pair.valid.getTime() - init.getTime()) / 3600e3);
   if (hasHour(p, f)) return { src: { product: p, run: id, fhr: f }, why: "" };
-  return { src: null, why: `its ${fmtTime(init)} run doesn't reach it` };
+  return { src: null, why: covers(p, f) ? between : `its ${fmtTime(init)} run doesn't reach it` };
 }
 
 /** The mode a view draws in: compare is the forecast side by side, or a trend-style difference. */
@@ -180,7 +203,7 @@ export interface TotalGap {
   product: Product;
   run: string;
   fhr: number;
-  /** The valid time before the gap: no total reaches past it. */
+  /** The last valid time before the gap: no total reaches past it. */
   reach: Date;
 }
 
@@ -193,8 +216,12 @@ export function firstGap(p: Product, run: string, field: string): TotalGap | nul
   const spec = p.manifest.fields[field];
   if (!entry || !spec) return null;
   const have = new Set(entry.hours[field] ?? []);
-  for (let f = Math.max(spec.min_fhr, AMOUNT_HOURS); f <= hoursOf(p).max; f += AMOUNT_HOURS) {
-    if (!have.has(f)) return { product: p, run, fhr: f, reach: addHours(parseRunId(run), f - AMOUNT_HOURS) };
+  const { max, step } = hoursOf(p);
+  const first = Math.max(spec.min_fhr, AMOUNT_HOURS);
+  for (let f = first; f <= max; f += step) {
+    if (have.has(f)) continue;
+    // Before the first amount there's no total at all, so the scrubber goes back to the run's start
+    return { product: p, run, fhr: f, reach: addHours(parseRunId(run), f === first ? f - AMOUNT_HOURS : f - step) };
   }
   return null;
 }

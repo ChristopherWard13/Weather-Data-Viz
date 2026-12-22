@@ -36,6 +36,14 @@ export function snap(axis: Axis, t: Date, dir: 1 | -1): Date {
   return addHours(axis.start, (dir > 0 ? Math.ceil(h - 1e-9) : Math.floor(h + 1e-9)) * axis.step);
 }
 
+/** The positions of `span` that are a whole number of `step` hours from `from`, in order. */
+export function timesEvery(span: Span, step: number, from: Date): Date[] {
+  const out: Date[] = [];
+  const first = ((hoursBetween(from, span.start) % step) + step) % step;
+  for (let t = addHours(span.start, first ? step - first : 0); t <= span.end; t = addHours(t, step)) out.push(t);
+  return out;
+}
+
 /** `span` clipped to the axis and snapped inward to its positions, or null if nothing is left. */
 export function clip(axis: Axis, span: Span): Span | null {
   const start = snap(axis, new Date(Math.max(span.start.getTime(), axis.start.getTime())), 1);

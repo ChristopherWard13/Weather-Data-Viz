@@ -6,7 +6,7 @@ import {
 import type { Period, Window } from "../accum";
 import { pressureLayers } from "./surface";
 import type { Scene, ViewDef, ViewInputs } from "./types";
-import { band, extreme, fmtNum, pointOf, scaleNote, signClass, statRow, trend } from "./util";
+import { band, extreme, fmtNum, given, pointOf, scaleNote, signClass, statRow, trend } from "./util";
 
 /**
  * Snowfall is stored as liquid equivalent, so the ratio is the site's choice
@@ -15,8 +15,10 @@ import { band, extreme, fmtNum, pointOf, scaleNote, signClass, statRow, trend } 
 export const SNOW_RATIO = 10;
 const RATIO = `${SNOW_RATIO}:1`;
 
-const inch = (v: number) => `${v.toFixed(2)} in`;
-const snowInch = (v: number) => `${v.toFixed(v >= 10 ? 0 : 1)} in`;
+const inch = (d: number) => given(d, (v) => `${v.toFixed(2)} in`);
+/** An amount, "none" below what's worth naming, or "—" with no data. */
+const amount = (v: number, least: number, fmt: (v: number) => string) => given(v, (x) => (x >= least ? fmt(x) : "none"));
+const snowInch = (d: number) => given(d, (v) => `${v.toFixed(v >= 10 ? 0 : 1)} in`);
 
 /** What a frame or window holds: "6-h precipitation", "18-h snowfall", "total snowfall". */
 function amountName(snow: boolean, acc: { period: Period; hours: number } | null | undefined): string {
@@ -118,7 +120,7 @@ function typedScene(inp: ViewInputs): Scene {
         : "6-h precipitation (in, liquid equivalent) by dominant type",
       stats,
       readout: (k) => [
-        { label: "6-h precip", value: qpf[k] >= 0.005 ? inch(qpf[k]) : "none" },
+        { label: "6-h precip", value: amount(qpf[k], 0.005, inch) },
         { label: "Type", value: untyped ? "not available" : qpf[k] >= 0.005 ? typeAt(k) : "—" },
         { label: "Pressure", value: fmtNum(mslp?.[k], 1, " hPa") },
       ],
@@ -144,7 +146,7 @@ function typedScene(inp: ViewInputs): Scene {
     readout: (k) => [
       { label: inp.sides.cur, value: inch(qpf[k]) },
       { label: inp.sides.old, value: old ? inch(old[k]) : "—" },
-      { label: "Δ", value: t.d ? `${fmt2(t.d[k])} in` : "n/a", cls: t.d ? (signClass(t.d[k]) === "pos" ? "wet" : signClass(t.d[k]) === "neg" ? "dry" : "") : "" },
+      { label: "Δ", value: t.d ? given(t.d[k], (v) => `${fmt2(v)} in`) : "n/a", cls: t.d ? (signClass(t.d[k]) === "pos" ? "wet" : signClass(t.d[k]) === "neg" ? "dry" : "") : "" },
     ],
   };
 }
@@ -181,8 +183,8 @@ function amountScene(inp: ViewInputs, snow: boolean, acc: Window | null): Scene 
       caption: `${cap(label)} (${unit})`,
       stats: [statRow(`Max ${label}`, fmt(Math.max(0, top.v)), top)],
       readout: (k) => [
-        { label: snow ? `${cap(label)} (${RATIO})` : cap(label), value: cur[k] >= dry ? fmt(cur[k]) : "none" },
-        ...(snow ? [{ label: "Liquid equivalent", value: liquid[k] >= 0.005 ? inch(liquid[k]) : "none" }] : []),
+        { label: snow ? `${cap(label)} (${RATIO})` : cap(label), value: amount(cur[k], dry, fmt) },
+        ...(snow ? [{ label: "Liquid equivalent", value: amount(liquid[k], 0.005, inch) }] : []),
         { label: "Pressure", value: fmtNum(mslp?.[k], 1, " hPa") },
       ],
     };
@@ -212,7 +214,7 @@ function amountScene(inp: ViewInputs, snow: boolean, acc: Window | null): Scene 
       { label: inp.sides.cur, value: fmt(cur[k]) },
       { label: inp.sides.old, value: old ? fmt(old[k]) : "—" },
       {
-        label: "Δ", value: t.d ? `${fmtSigned(t.d[k], digits)} in` : "n/a",
+        label: "Δ", value: t.d ? given(t.d[k], (v) => `${fmtSigned(v, digits)} in`) : "n/a",
         cls: t.d ? (signClass(t.d[k]) === "pos" ? "wet" : signClass(t.d[k]) === "neg" ? "dry" : "") : "",
       },
     ],

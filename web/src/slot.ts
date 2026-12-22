@@ -4,7 +4,8 @@
 import { pairFor, type FramePair } from "./alignment";
 import type { ColorbarSpec } from "./colorbar";
 import { FrameUnavailable } from "./frames";
-import { loadFields, planFrame, viewModeOf, type Product } from "./sources";
+import { covers, frameGap, loadFields, planFrame, viewModeOf, type Product } from "./sources";
+import type { Memo } from "./memo";
 import type { Period, Window } from "./accum";
 import { SNOW_RATIO } from "./views/precip";
 import type { ViewState } from "./state";
@@ -47,7 +48,7 @@ export interface SlotContext {
   units: Units;
   now: Date;
   /** Per-slot memo for contours and extrema; keys carry their sources. */
-  memo: Map<string, unknown>;
+  memo: Memo;
 }
 
 /**
@@ -134,13 +135,14 @@ export async function loadSlot(spec: ViewState, valid: Date, c: SlotContext, win
     status = `${name} and ${oName} are on different grids`;
     draw = false;
   } else if (!covered) {
-    const h = product.manifest.display_hours;
-    const before = pair.currentFhr < h[0];
-    const edge = addHours(pair.currentInit, before ? h[0] : h[h.length - 1]);
-    status = `${name}'s ${runName(run)} run ${before ? "starts" : "ends"} ${fmtValid(edge, c.zone)}`;
+    status = covers(product, pair.currentFhr)
+      ? `${name} has a frame every ${product.cfg.fhr.step} h, and none at this time`
+      : `${name}'s ${runName(run)} run ${frameGap(product, pair, c.zone)}`;
     draw = false;
   } else if (acc && acc.hours === 0) {
-    status = `The ${acc.period === "total" ? "total" : "24-h total"} starts at ${fmtValid(acc.start, c.zone)}`;
+    status = valid > acc.start
+      ? `The first total is 6 h after ${fmtValid(acc.start, c.zone)}`
+      : `The ${acc.period === "total" ? "total" : "24-h total"} starts at ${fmtValid(acc.start, c.zone)}`;
     draw = false;
   } else if (!curBands[all.primary]) {
     status = `No ${name} frame (${reason(curRes[needsCur.indexOf(all.primary)])})`;
@@ -173,21 +175,14 @@ export async function loadSlot(spec: ViewState, valid: Date, c: SlotContext, win
       precipType: product.cfg.precipType,
       acc,
       units: c.units,
-      memo: <T,>(k: string, make: () => T): T => {
-        const full = prefix + k;
-        if (c.memo.has(full)) return c.memo.get(full) as T;
-        const v = make();
-        c.memo.set(full, v);
-        if (c.memo.size > 120) c.memo.delete(c.memo.keys().next().value!);
-        return v;
-      },
+      memo: (k, make) => c.memo.get(prefix + k, make),
     };
     scene = view.scene(inputs);
   }
 
   const what = fieldName(s, acc?.hours);
   // A total says where it starts, in the shared header (every slot's start is the same)
-  const field = what + (acc?.period === "total" ? ` since ${fmtValid(acc.start, c.zone)}` : "");
+  const field = what + (acc?.period === "total" ? ` since ${fmtValid(acc.hours ? acc.from : acc.start, c.zone)}` : "");
   const title = s.mode === "compare"
     ? `${name} ${runName(run)} minus ${oName}${older ? ` ${runName(older.run)}` : ""} · ${s.view === "h500" ? "500 mb heights" : what}`
     : s.mode === "trend"
@@ -224,5 +219,6 @@ export function slotBar(s: ViewState, product: Product, units: Units, slot: numb
     const untyped = !product.cfg.precipType;
     return { key: `precip|${untyped}`, spec: { kind: "precip", untyped } };
   }
+  if (s.view === "radar") return { key: "radar", spec: { kind: "bins", bins: [], colors: [], label: "" } };
   return { key: `${s.view}|${s.variable}|${units.speed}|${units.temp}`, spec: stand() };
 }

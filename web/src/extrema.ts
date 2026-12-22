@@ -44,18 +44,18 @@ function strict(values: Float32Array, nx: number, i: number, j: number, sign: 1 
 }
 
 /**
- * The largest of `sign` × the values within ±r cells in both directions, one
- * direction at a time. Each line takes the same time whatever `r` is (van
+ * The largest of `sign` × the values within ±rx cells across and ±ry down, one
+ * direction at a time. Each line takes the same time whatever the radius (van
  * Herk's algorithm: running maxima from both ends of blocks as long as the
  * window, which always spans at most two). Missing points count for nothing.
  */
-export function windowedMax(values: Float32Array, nx: number, ny: number, r: number, sign: 1 | -1): Float32Array {
+export function windowedMax(values: Float32Array, nx: number, ny: number, rx: number, sign: 1 | -1, ry = rx): Float32Array {
   const out = new Float32Array(nx * ny);
   for (let k = 0; k < out.length; k++) out[k] = values[k] === values[k] ? sign * values[k] : -Infinity;
-  const w = 2 * r + 1;
-  const size = Math.max(nx, ny) + 2 * r;
+  const size = Math.max(nx, ny) + 2 * Math.max(rx, ry);
   const ahead = new Float32Array(size), behind = new Float32Array(size);
-  const line = (start: number, stride: number, n: number) => {
+  const line = (start: number, stride: number, n: number, r: number) => {
+    const w = 2 * r + 1;
     const total = n + 2 * r; // r cells of nothing at each end
     const at = (p: number) => (p < r || p >= n + r ? -Infinity : out[start + (p - r) * stride]);
     for (let p = 0; p < total; p++) {
@@ -71,8 +71,8 @@ export function windowedMax(values: Float32Array, nx: number, ny: number, r: num
       out[start + i * stride] = a > b ? a : b;
     }
   };
-  for (let j = 0; j < ny; j++) line(j * nx, 1, nx);
-  for (let i = 0; i < nx; i++) line(i, nx, ny);
+  for (let j = 0; j < ny; j++) line(j * nx, 1, nx, rx);
+  for (let i = 0; i < nx; i++) line(i, nx, ny, ry);
   return out;
 }
 

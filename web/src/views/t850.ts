@@ -3,7 +3,7 @@ import { fmtSigned } from "../colorbar";
 import { buildLut, redBlue, stopsColor, T850_C } from "../palettes";
 import { otherTemp, tempQ, ticksIn } from "../units";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, extreme, fmtNum, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
+import { band, extreme, fmtNum, given, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
 
 const tColor = stopsColor(T850_C);
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.floor((b - a) / s) + 1 }, (_, i) => a + i * s);
@@ -89,7 +89,7 @@ export const t850: ViewDef = {
 
     const tr = trend(inp, "t850", "temp", "t850", redBlue, q);
     const stats = [];
-    const dDeg = (v: number) => `${fmtSigned(v * q.scale, digits)}${q.unit}`;
+    const dDeg = (d: number) => given(d, (v) => `${fmtSigned(v * q.scale, digits)}${q.unit}`);
     if (tr.d) {
       const up = extreme(tr.d, inp, 1), down = extreme(tr.d, inp, -1);
       stats.push(statRow("Most warming", dDeg(up.v), up, "pos"));

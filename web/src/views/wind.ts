@@ -3,7 +3,7 @@ import { buildLut, redBlue, stopsColor, WIND_KT } from "../palettes";
 import { speedQ, ticksIn } from "../units";
 import { pressureLayers } from "./surface";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, compass, extreme, fmtNum, scaleNote, signClass, statRow, trend } from "./util";
+import { band, compass, extreme, fmtNum, given, scaleNote, signClass, statRow, trend } from "./util";
 
 const windColor = stopsColor(WIND_KT);
 
@@ -65,7 +65,7 @@ export const wind: ViewDef = {
       layers.unshift({ kind: "barbs", field: { speed, dir }, spacing: 34, color: "rgba(17,24,39,0.82)" });
     }
     const windRows = (k: number) => [
-      { label: "Wind", value: speed ? `${dir ? `${compass(dir[k])} ` : ""}${spd(speed[k])}` : "—" },
+      { label: "Wind", value: given(speed?.[k], (v) => `${dir ? `${compass(dir[k])} ` : ""}${spd(v)}`.trim()) },
       { label: "Gust", value: spd(gust?.[k]) },
       { label: "Pressure", value: fmtNum(mslp?.[k], 1, " hPa") },
     ];
@@ -86,7 +86,7 @@ export const wind: ViewDef = {
     const t = trend(inp, field, name, "wind10", redBlue, q);
     const old = band(inp.old, field, name);
     const stats = [];
-    const dSpd = (v: number) => `${fmtSigned(v * q.scale)} ${q.unit}`;
+    const dSpd = (d: number) => given(d, (v) => `${fmtSigned(v * q.scale)} ${q.unit}`);
     if (t.d) {
       const up = extreme(t.d, inp, 1), down = extreme(t.d, inp, -1);
       stats.push(statRow("Largest increase", dSpd(up.v), up, "pos"));

@@ -1,7 +1,7 @@
 import { isPeriod, type Period } from "./accum";
 import { config, DEFAULT_PRODUCT, DEFAULT_REGION, productById, regionById, type ProductConfig } from "./config";
 import { addHours, parseRunId, runId } from "./time";
-import { defaultOverlays, isViewId, viewById } from "./views";
+import { defaultOverlays, isViewId, offeredItems, viewById } from "./views";
 import type { LimitMode, Mode, ViewId } from "./views/types";
 
 export type { LimitMode };
@@ -92,7 +92,8 @@ const RUN_ID = /^\d{10}$/;
  */
 export function parseState(search: string): ViewState {
   const q = new URLSearchParams(search);
-  const vParam = q.get("v");
+  // A field no model here outputs (radar, before the regional models) is like any unknown one
+  const vParam = offeredItems().some((i) => i.view === q.get("v")) ? q.get("v") : null;
   const product = productById(q.get("m")) ?? productById(DEFAULT_PRODUCT)!;
   const s = defaultState(isViewId(vParam) ? vParam : "jet", product.id);
   const view = viewById(s.view);

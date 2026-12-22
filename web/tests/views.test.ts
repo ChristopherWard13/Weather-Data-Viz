@@ -3,7 +3,10 @@ import { pairFor } from "../src/alignment";
 import { availableVariables, FIELD_ITEMS, fieldItem, missingNoun, overlayFields, requiredFields, VIEWS, viewAvailable, viewById } from "../src/views";
 import { windowFor } from "../src/accum";
 import { config } from "../src/config";
-import { QPF_TOTAL_BINS, SNOW_BINS } from "../src/palettes";
+import { QPF_TOTAL_BINS, RADAR_BINS, SNOW_BINS } from "../src/palettes";
+import { NEAR_KM, strongestNear } from "../src/views/radar";
+import { readoutRows } from "../src/views/util";
+import { displayGrid } from "./grids";
 import type { Mode, ViewInputs } from "../src/views/types";
 import type { Bands, Grid } from "../src/types";
 import { DEFAULT_UNITS, type Units } from "../src/units";
@@ -39,6 +42,7 @@ function bands(shift = 0): Record<string, Bands> {
     // edges are nodata, as the pipeline writes them
     vort500: { vort: f((i, j) => (i === 0 || j === 0 || i === G.nx - 1 || j === G.ny - 1 ? NaN : 10 + 20 * Math.exp(-((i - 20) ** 2 + (j - 15) ** 2) / 30))) },
     t850: { temp: f((_, j) => -8 + j * 0.6 + shift / 5) },
+    refc: { refc: f((i, j) => ((i - 20) ** 2 + (j - 15) ** 2 < 20 ? 45 + shift : 0)) },
   };
 }
 
@@ -184,13 +188,99 @@ describe("views", () => {
   });
 
   it("offers only variables and views whose fields the product has", () => {
-    const all = new Set(["wspd250", "wdir250", "t2m", "d2m", "wspd10", "wdir10", "gust", "mslp", "precip", "hgt500", "vort500", "t850"]);
+    const all = new Set(["wspd250", "wdir250", "t2m", "d2m", "wspd10", "wdir10", "gust", "mslp", "precip", "hgt500", "vort500", "t850", "refc"]);
     const aifs = new Set([...all].filter((f) => f !== "gust"));
     expect(availableVariables(viewById("wind10"), all).map((v) => v.id)).toEqual(["speed", "gust"]);
     expect(availableVariables(viewById("wind10"), aifs).map((v) => v.id)).toEqual(["speed"]);
     expect(VIEWS.every((v) => viewAvailable(v, aifs))).toBe(true);
     const noUpper = new Set([...all].filter((f) => !["hgt500", "vort500", "t850"].includes(f)));
     expect(VIEWS.filter((v) => !viewAvailable(v, noUpper)).map((v) => v.id)).toEqual(["h500", "t850"]);
+  });
+
+  describe("where the model has no data", () => {
+    /** The view's inputs with everything west of column 20 missing, on both sides. */
+    const west = (bands: ViewInputs["cur"]) => Object.fromEntries(Object.entries(bands).map(([f, b]) => [
+      f, Object.fromEntries(Object.entries(b!).map(([n, v]) => [n, v.map((x, k) => (k % G.nx < 20 ? NaN : x))])),
+    ]));
+    const cases = VIEWS.flatMap((v) => v.modes.flatMap((m) => (v.variables?.map((x) => x.id) ?? [""]).flatMap((x) =>
+      (v.periods ? ["6h", "24h", "total"] as const : ["6h"] as const).map((p) => [v.id, m, x, p] as const))));
+    const make = (id: string, mode: Mode, variable: string, period: "6h" | "24h" | "total") => {
+      const inp = inputs(id, mode, variable);
+      const start = new Date("2026-10-08T18:00:00Z");
+      return { ...inp, cur: west(inp.cur), old: west(inp.old), acc: period === "6h" ? null : windowFor(period, new Date("2026-10-09T18:00:00Z"), start) };
+    };
+    for (const [id, mode, variable, period] of cases) {
+      it(`${id} ${mode} ${variable} ${period}: says so instead of NaN or "none"`, () => {
+        const inp = make(id, mode, variable, period);
+        const scene = viewById(id).scene(inp);
+        const off = scene.readout(15 * G.nx + 3);
+        for (const r of off) expect(["—", "n/a"], `${r.label}: ${r.value}`).toContain(r.value);
+        expect(readoutRows(off)).toEqual([{ label: "", value: "no data here" }]);
+        const on = readoutRows(scene.readout(15 * G.nx + 25));
+        expect(on.length).toBeGreaterThan(0);
+        for (const r of [...on, ...scene.stats]) expect(`${r.value}${r.sub ?? ""}`).not.toMatch(/NaN|Infinity|undefined|no data/);
+        // Stats over a region the model doesn't reach
+        const outside = viewById(id).scene({ ...inp, focus: { lat: [44, 48], lon: [-119.5, -116] } });
+        expect(outside.stats.length).toBeGreaterThan(0);
+        for (const r of outside.stats) expect(r).toEqual({ label: r.label, value: "no data here" });
+      });
+    }
+    it("keeps the model that has data in a comparison's readout", () => {
+      const inp = inputs("t2m", "trend", "temp");
+      const rows = readoutRows(viewById("t2m").scene({ ...inp, old: west(inp.old) }).readout(15 * G.nx + 3));
+      expect(rows.map((r) => r.value)).toEqual([expect.stringMatching(/°F/), "—", "—"]);
+    });
+  });
+
+  describe("simulated radar", () => {
+    it("reads out echoes and their absence", () => {
+      const s = viewById("radar").scene(inputs("radar", "fcst"));
+      expect(s.readout(15 * G.nx + 20)[0]).toEqual({ label: "Radar", value: "45 dBZ" });
+      expect(s.readout(0)[0].value).toBe("no echo");
+      expect(s.stats[0]).toMatchObject({ label: "Strongest echo", value: "45 dBZ" });
+      expect(s.colorbar).toMatchObject({ kind: "bins", label: "dBZ", bins: RADAR_BINS });
+      expect(s.raster).toMatchObject({ kind: "binned" });
+      const none = { ...inputs("radar", "fcst") };
+      none.cur = { ...none.cur, refc: { refc: new Float32Array(N) } };
+      expect(viewById("radar").scene(none).stats[0].value).toBe("no echo");
+    });
+    it("its trend ignores a storm moved a cell or two, and shows one that's gone", () => {
+      const storm = (i0: number) => {
+        const v = new Float32Array(N);
+        for (let j = 14; j < 17; j++) for (let i = i0; i < i0 + 3; i++) v[j * G.nx + i] = 50;
+        return { refc: { refc: v } };
+      };
+      const change = (old: Record<string, Bands>) => {
+        const inp = { ...inputs("radar", "trend"), overlays: new Set<string>() };
+        const s = viewById("radar").scene({ ...inp, cur: storm(20), old });
+        return Number(s.readout(15 * G.nx + 21).find((r) => r.label === "Δ")!.value.replace("−", "-").replace(" dBZ", ""));
+      };
+      expect(change(storm(21))).toBe(0);
+      expect(change({ refc: { refc: new Float32Array(N) } })).toBe(50);
+      expect(change(storm(32))).toBe(50);
+    });
+    it("looks as far in kilometres on every grid, in every direction", () => {
+      for (const id of ["conus005", "hi0025"] as const) {
+        const g = displayGrid(id), v = new Float32Array(g.nx * g.ny), ci = g.nx >> 1, cj = g.ny >> 1;
+        v[cj * g.nx + ci] = 50;
+        v[cj * g.nx + ci + 1] = NaN;
+        const s = strongestNear(v, g);
+        const reach = (di: number, dj: number) => {
+          let n = 0;
+          while (s[(cj + dj * n) * g.nx + ci - di * n] === 50) n++;
+          const lat = g.lat0 + cj * g.dlat;
+          return (n - 1) * Math.hypot(di * Math.cos((lat * Math.PI) / 180), dj) * g.dlon * 111.2;
+        };
+        for (const [di, dj] of [[1, 0], [0, 1], [1, 1]]) expect(Math.abs(reach(di, dj) - NEAR_KM), `${id} ${di},${dj}`).toBeLessThan(7);
+        expect(s[cj * g.nx + ci + 1]).toBeNaN();
+        expect(s[(cj + 60) * g.nx + ci]).toBe(0);
+      }
+    });
+  });
+
+  it("names the map's own grid spacing for vorticity", () => {
+    expect(viewById("h500").explain("fcst", "vort", DEFAULT_UNITS)).toContain("0.25° grid");
+    expect(viewById("h500").explain("fcst", "vort", DEFAULT_UNITS, "6h", 0.05)).toContain("0.05° grid");
   });
 
   it("vorticity's nodata edges stay out of the stats and readout", () => {
@@ -209,7 +299,7 @@ describe("views", () => {
     // 500 mb's and precipitation's variables are a Shading choice in Options, so each is one sidebar item
     const pairs = VIEWS.flatMap((v) => (!["h500", "precip"].includes(v.id) && v.variables ? v.variables : [{ id: "" }]).map((x) => `${v.id}:${x.id}`));
     expect(FIELD_ITEMS.map((i) => `${i.view}:${i.variable}`).sort()).toEqual(pairs.sort());
-    expect(FIELD_ITEMS.map((i) => i.group)).toEqual(["Surface", "Surface", "Surface", "Surface", "Surface", "Upper air", "Upper air", "Upper air"]);
+    expect(FIELD_ITEMS.map((i) => i.group)).toEqual(["Surface", "Surface", "Surface", "Surface", "Surface", "Upper air", "Upper air", "Upper air", "Surface"]);
     expect(fieldItem("wind10", "gust")).toMatchObject({ label: "Gusts", fields: ["gust"], noun: "gusts", short: "gust" });
     // Shading is a choice in forecast mode (vorticity or heights); the trend always shades heights. So a
     // model with heights but no vorticity (the ECMWF ENS mean) keeps the 500 mb item.

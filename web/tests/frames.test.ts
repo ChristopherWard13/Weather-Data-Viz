@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { gzipSync } from "node:zlib";
 import { FetchQueue } from "../src/fetchqueue";
 import {
-  decodeBands, framePath, FrameCache, FrameUnavailable, gunzipFrame, HEADER_PROBE, headerLength, parseIndex, resetRanges,
+  beginScreen, decodeBands, framePath, FrameCache, FrameUnavailable, gunzipFrame, HEADER_PROBE, headerLength, parseIndex, resetRanges,
 } from "../src/frames";
 import { checkManifest } from "../src/manifest";
 import type { FieldSpec, Manifest } from "../src/types";
@@ -304,7 +304,9 @@ describe("FrameCache", () => {
     const s = server();
     const c = cache(s, 1);
     await c.get("2026100818", "wspd250", 0);
+    beginScreen();
     await c.get("2026100818", "wspd250", 6);
+    beginScreen();
     await c.get("2026100818", "wspd250", 0);
     expect(s.calls).toHaveLength(4); // the index once, then three frames
   });
@@ -314,6 +316,7 @@ describe("FrameCache", () => {
     expect(c.has("2026100818", "wspd250", 0)).toBe(false);
     await c.get("2026100818", "wspd250", 0);
     expect(c.has("2026100818", "wspd250", 0)).toBe(true);
+    beginScreen();
     await c.get("2026100818", "wspd250", 6);
     expect(c.has("2026100818", "wspd250", 0)).toBe(false); // evicted
     expect(c.has("2026100818", "wspd250", 6)).toBe(true);
@@ -408,5 +411,125 @@ describe("checkManifest", () => {
     expect(() => checkManifest(m)).not.toThrow();
     m.fields.wspd250.bands[0].nodata = 254;
     expect(() => checkManifest(m)).toThrow(/nodata 254 != 255/);
+  });
+});
+
+describe("the cache's memory", () => {
+  const RUN = "2026100818";
+  /** A manifest with 40 hours of a one-band field on an nx-wide, 2-row grid (4 bytes a value decoded). */
+  function wide(nx: number) {
+    const m = manifest();
+    const raw = new Uint8Array(nx * 2).fill(1, 0, 1);
+    const hours = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i * 3, gzipSync(raw)]));
+    m.grid = { ...m.grid, nx };
+    m.fields = { wspd250: { ...SPEED, frame_bytes: raw.length } };
+    m.runs[0].hours = { wspd250: Object.keys(hours).map(Number) };
+    const s = server({ [`${BASE}runs/${RUN}/${WSPD}`]: packRunFile({ wspd250: hours }) });
+    const frame = nx * 2 * 4;
+    return { s, m, frame, make: (frames: number) => new FrameCache(m, BASE, 400, new FetchQueue(s.fetcher), frames * frame) };
+  }
+  const load = (c: FrameCache, hours: number[], onScreen = true) => Promise.all(hours.map((h) => c.get(RUN, "wspd250", h, true, onScreen)));
+  const held = (c: FrameCache) => Array.from({ length: 40 }, (_, i) => i * 3).filter((h) => c.has(RUN, "wspd250", h));
+
+  it("is limited by bytes, oldest first", async () => {
+    const { make, frame } = wide(100);
+    const c = make(3);
+    for (const h of [0, 3, 6, 9, 12]) {
+      beginScreen();
+      await load(c, [h]);
+    }
+    expect(c.decoded).toBe(3 * frame);
+    expect(held(c)).toEqual([6, 9, 12]);
+  });
+
+  it("never evicts what the current screen draws, even past the limit, until the next screen", async () => {
+    const { make, frame } = wide(100);
+    const c = make(3);
+    beginScreen();
+    await load(c, [0, 3, 6, 9, 12, 15]); // a Total's sum, or four slots
+    expect(held(c)).toEqual([0, 3, 6, 9, 12, 15]);
+    c.preload(RUN, "wspd250", 18); // a preload is what goes instead
+    expect(held(c)).toEqual([0, 3, 6, 9, 12, 15]);
+    beginScreen();
+    await load(c, [21]);
+    expect(c.decoded).toBe(3 * frame);
+  });
+
+  it("doesn't hold the frames of a preloaded loop", async () => {
+    const { make, frame } = wide(100);
+    const c = make(3);
+    beginScreen();
+    await load(c, [0]);
+    await load(c, [3, 6, 9, 12, 15, 18], false);
+    expect(c.decoded).toBe(3 * frame);
+    expect(held(c)).toContain(0); // on screen
+  });
+
+  it("keeps a big frame's download, so showing it again needs none", async () => {
+    const { make, frame, s } = wide(150_000); // 1.2 MB decoded
+    const c = make(2);
+    for (const h of [0, 3, 6, 9]) {
+      beginScreen();
+      await load(c, [h]);
+    }
+    expect(c.decoded).toBe(2 * frame);
+    expect(held(c)).toEqual([0, 3, 6, 9]); // decoded or not, none needs a download
+    const calls = s.calls.length;
+    beginScreen();
+    const [again] = await load(c, [0]);
+    expect(again.speed[0]).toBe(1);
+    expect(s.calls).toHaveLength(calls);
+  });
+
+  it("lets go of a big model's frames once it's off screen", async () => {
+    const { make, frame } = wide(1_500_000); // 12 MB decoded
+    const c = make(10);
+    beginScreen();
+    await load(c, [0, 3, 6, 9, 12]);
+    beginScreen();
+    beginScreen();
+    expect(c.decoded).toBe(5 * frame); // a glance at another model
+    beginScreen();
+    expect(c.decoded).toBe(2 * frame);
+  });
+
+  it("says how many steps fit: by count at 0.25°, by bytes at 0.05°", () => {
+    const at = (nx: number, ny: number) => {
+      const m = manifest();
+      m.grid = { ...m.grid, nx, ny };
+      return new FrameCache(m, BASE);
+    };
+    expect(at(481, 221).steps(["wspd250"], 0.6)).toBe(240); // as before the byte limit
+    expect(at(481, 221).steps(["wspd250", "wspd250"], 0.6)).toBe(120);
+    expect(at(1201, 601).steps(["wspd250"], 0.6)).toBe(53);
+  });
+});
+
+describe("decoding", () => {
+  it("gives the same values however the bytes are aligned", () => {
+    const spec: FieldSpec = { label: "x", min_fhr: 0, frame_bytes: 0, bands: [
+      { name: "a", units: "", dtype: "uint8", scale: 0.5, offset: -10, nodata: 255 },
+      { name: "b", units: "", dtype: "uint16", scale: 0.1, offset: 900, nodata: 65535 },
+    ] };
+    const nx = 5, ny = 3, n = nx * ny; // an odd count puts the second band on an odd byte
+    const raw = new Uint8Array(3 * n);
+    for (let k = 0; k < raw.length; k++) raw[k] = (k * 71 + 13) % 256;
+    raw[0] = 255;
+    const slow = (pos: number, wide: boolean, b: FieldSpec["bands"][number]) => {
+      const view = new DataView(raw.buffer), out = [];
+      for (let j = 0; j < ny; j++) for (let i = 0, acc = 0; i < nx; i++) {
+        const k = j * nx + i;
+        acc = (acc + (wide ? view.getUint16(pos + 2 * k, true) : raw[pos + k])) % (wide ? 65536 : 256);
+        out.push(acc === b.nodata ? NaN : Math.fround(acc * b.scale + b.offset));
+      }
+      return out;
+    };
+    const shifted = new Uint8Array(raw.length + 1);
+    shifted.set(raw, 1);
+    for (const bytes of [raw, shifted.subarray(1)]) {
+      const got = decodeBands(bytes, spec, nx, ny);
+      expect([...got.a]).toEqual(slow(0, false, spec.bands[0]));
+      expect([...got.b]).toEqual(slow(n, true, spec.bands[1]));
+    }
   });
 });

@@ -3,7 +3,7 @@ import { fmtSigned } from "../colorbar";
 import { buildLut, JET_KT, redBlue, stopsColor } from "../palettes";
 import { asStored } from "../units";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, compass, extreme, fmtNum, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
+import { band, compass, extreme, fmtNum, given, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
 
 const jetColor = stopsColor(JET_KT);
 
@@ -77,8 +77,8 @@ export const jet: ViewDef = {
         caption: "250 mb wind speed (kt)",
         stats: [statRow("Max |V|", `${vmax.v.toFixed(0)} kt`, vmax)],
         readout: (k) => [
-          { label: "|V|", value: `${speed[k].toFixed(0)} kt` },
-          ...(dir ? [{ label: "From", value: `${dir[k].toFixed(0)}° (${compass(dir[k])})` }] : []),
+          { label: "|V|", value: fmtNum(speed[k], 0, " kt") },
+          ...(dir ? [{ label: "From", value: given(dir[k], (v) => `${v.toFixed(0)}° (${compass(v)})`) }] : []),
         ],
       };
     }
@@ -100,10 +100,10 @@ export const jet: ViewDef = {
         : "Δ|V| (kt) · no comparison for this frame",
       stats,
       readout: (k) => [
-        { label: `${inp.sides.cur} |V|`, value: `${speed[k].toFixed(0)} kt` },
+        { label: `${inp.sides.cur} |V|`, value: fmtNum(speed[k], 0, " kt") },
         { label: `${inp.sides.old} |V|`, value: fmtNum(old?.[k], 0, " kt") },
-        { label: "Δ", value: t.d ? `${fmtSigned(t.d[k])} kt` : "n/a", cls: t.d ? signClass(t.d[k]) : "" },
-        ...(dir ? [{ label: "From", value: `${dir[k].toFixed(0)}° (${compass(dir[k])})` }] : []),
+        { label: "Δ", value: t.d ? given(t.d[k], (v) => `${fmtSigned(v)} kt`) : "n/a", cls: t.d ? signClass(t.d[k]) : "" },
+        ...(dir ? [{ label: "From", value: given(dir[k], (v) => `${v.toFixed(0)}° (${compass(v)})`) }] : []),
       ],
     };
   },

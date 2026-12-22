@@ -19,7 +19,7 @@ export type ColorbarSpec =
    * the type rows plus a neutral row named for the model without.
    */
   | { kind: "precip"; untyped?: boolean; untypedModel?: string }
-  /** Window totals and snowfall: one row of swatches, each bin's lower edge (in) under it, named `label`. */
+  /** Window totals and snowfall: one row of swatches, each bin's lower edge under it, named `label`. */
   | { kind: "bins"; bins: number[]; colors: string[]; label: string }
   | { kind: "disabled"; color: ColorFn; limit: number; scale?: number };
 
@@ -38,6 +38,7 @@ function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, 
 }
 
 export function fmtSigned(v: number, digits = 0): string {
+  if (Number.isNaN(v)) return "—";
   const s = Math.abs(v).toFixed(digits);
   if (Number(s) === 0) return (0).toFixed(digits);
   return v > 0 ? `+${s}` : `−${s}`;
