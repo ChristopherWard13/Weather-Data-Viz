@@ -281,6 +281,16 @@ def test_dewpoint_magnus_clips_humidity():
     assert np.isfinite(td).all() and td[1] == td[2]
 
 
+def test_a_missing_amount_has_a_missing_type():
+    """Outside a regional model: not rain, and not none."""
+    qpf, one = np.array([np.nan, 0.0, 0.5]), np.array([np.nan, 1.0, 1.0])
+    for got, wet in ((classify_ptype(qpf, one, one * 0, one * 0, one * 0), 1),
+                     (snow_share_ptype(qpf, one, one), 2), (unspecified_ptype(qpf), 5)):
+        assert np.isnan(got[0]) and got[1:].tolist() == [0, wet]
+        band = Band("ptype", "category", "uint8", 1.0, 0.0, nodata=255)
+        assert encode_band(got, band).tolist() == [255, 0, wet]
+
+
 def test_unspecified_ptype_marks_only_measurable_precipitation():
     out = unspecified_ptype(np.array([0.0, 0.004, 0.005, 1.2]))
     assert out.tolist() == [0, 0, PTYPE_UNSPECIFIED, PTYPE_UNSPECIFIED]

@@ -14,7 +14,8 @@ cells, and later the regionals' Lambert grids.
   points (in lon/lat degrees, near the display grid), then for every display
   point the 3 source points of the triangle around it with its barycentric
   weights, and its nearest source point. Display points outside the
-  triangulation are nodata (NaN).
+  source are nodata (NaN): those outside the triangulation, and those in the
+  long, thin triangles it stretches across a curved edge (``MAX_EDGE_RATIO``).
 - **Apply** is a weighted sum (continuous fields) or a lookup of the nearest
   source point (categorical ones: never interpolate codes).
 - **Cache** the weights as ``.npz``, keyed by a hash of the source grid and the
@@ -44,10 +45,15 @@ from .config import REPO_ROOT, Grid
 log = logging.getLogger(__name__)
 
 # Bump when the weights' meaning changes, so cached files aren't reused.
-VERSION = 1
+VERSION = 2
 # Source points this far (degrees) outside the display grid are triangulated
 # too, so display points on its edges fall inside the triangulation.
 MARGIN_DEG = 2.0
+# A triangulation fills its points' convex hull, but a regional model's edge
+# curves inward in lon/lat (HRRR's south side), so triangles hundreds of km long
+# bridge the gap. A triangle whose longest edge is over this many times the
+# typical one is outside the source. Real triangles vary far less than this.
+MAX_EDGE_RATIO = 4.0
 
 DEFAULT_CACHE_DIR = REPO_ROOT / ".cache" / "regrid"
 
@@ -65,7 +71,7 @@ class Weights:
     vertices: np.ndarray  # (n, 3) flat source indices of each point's triangle
     weights: np.ndarray  # (n, 3) barycentric weights, summing to 1
     nearest: np.ndarray  # (n,) flat source index of the nearest point
-    inside: np.ndarray  # (n,) False where the point is outside the triangulation
+    inside: np.ndarray  # (n,) False where the point is outside the source
 
     def _flat(self, field) -> np.ndarray:
         flat = np.asarray(field, dtype=np.float64).ravel()
@@ -152,14 +158,21 @@ def build_weights(lats, lons, grid: Grid, margin: float = MARGIN_DEG, points: bo
     b = np.einsum("nij,nj->ni", T[:, :2], targets - T[:, 2])
     weights = np.column_stack([b, 1.0 - b.sum(axis=1)])
     vertices = sel[tri.simplices[s]]
-    weights[~inside] = 0.0
 
-    # Nearest neighbour on the unit sphere, so distances are true distances
+    # On the unit sphere, so distances are true distances
     def xyz(lat, lon):
         la, lo = np.radians(lat), np.radians(lon)
         return np.column_stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
 
-    _, k = cKDTree(xyz(points[:, 1], points[:, 0])).query(xyz(targets[:, 1], targets[:, 0]))
+    source = xyz(points[:, 1], points[:, 0])
+    if inside.any():
+        corners = source[tri.simplices[s]]
+        longest = np.max([np.linalg.norm(corners[:, i] - corners[:, j], axis=1) for i, j in ((0, 1), (1, 2), (0, 2))],
+                         axis=0)
+        inside &= longest <= MAX_EDGE_RATIO * np.median(longest[inside])
+    weights[~inside] = 0.0
+
+    _, k = cKDTree(source).query(xyz(targets[:, 1], targets[:, 0]))
     return Weights(
         shape=(grid.ny, grid.nx),
         source_size=lat2.size,

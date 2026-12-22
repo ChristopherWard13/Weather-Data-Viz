@@ -175,6 +175,9 @@ def archive_product(product: Product, public: R2Store, archive: R2Store, workers
     version of each changed run's run.json after its files."""
     if public.bucket == archive.bucket:
         raise SyncError("the archive bucket must not be the public bucket")
+    if isinstance(product.archive, tuple):
+        # Nothing in the archive can be undone, so don't guess at a mode that isn't built
+        raise SyncError(f"{product.id}: archiving a list of fields isn't built yet")
     manifest = public.read_manifest()
     if manifest is None:
         raise SyncError(f"the public bucket has no {product.id} manifest to archive from")

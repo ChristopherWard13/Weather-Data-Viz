@@ -129,6 +129,8 @@ are covered by a test.
      GDPS's 0.15° on `na025`, and ICON's icosahedral cells); `regrid.py`
      builds and caches the weights. A product whose source keeps runs less
      than a year sets `"archive": "full"` (NOMADS, MSC, DWD).
+     A product whose source doesn't fill its display grid sets
+     `"nodata": true`, and lists `regions` if some would be mostly blank.
    - Add the product to a group in `config/site.json`'s `model_bar` (Global,
      AI, Ensemble mean, later Regional); order within and across groups is
      the bar's order. The chip shows the model's `name` and appears for every
@@ -496,6 +498,7 @@ the file layout rechecked 2026-12-06 on the 2026-12-06 runs):
   | 500 mb height | uint16 | 1 m | 0 | 0–65535 m | exact to the metre |
   | 500 mb absolute vorticity | uint8 | 10⁻⁵ s⁻¹ | −50 | −50 to 204, nodata 255 | edges have no centred difference |
   | 850 mb temperature | uint8 | 0.5 °C | −60 | −60 to 67.5 °C | finer than 1 °F, as 850 mb charts read in °C |
+  | simulated radar | uint8 | 0.5 dBZ | 0 | 0–127.5 dBZ | models mark "no echo" differently (HRRR −10, GFS −20); clipping at 0 makes them agree. HRRR's highest in three runs was 74.6 |
 
   Values are rounded to the nearest step. Anything outside the range is
   clipped, except wrapped bands. NaN is refused unless the band declares
@@ -509,6 +512,13 @@ the file layout rechecked 2026-12-06 on the 2026-12-06 runs):
   A wrapped band can only have it if its codes leave the top value free:
   360/256° directions use all 256, so config validation rejects `nodata`
   there.
+- **A model that doesn't fill its display grid** sets `"nodata": true` on its
+  product (HRRR leaves about a tenth of `conus005` empty, all four corners included).
+  Every band of that product then has `nodata`, and directions are stored at
+  360/255°. Don't add `nodata` to `config/fields.json` for this: that would
+  change the encoding of every other model's frames. Set it before the
+  product's first run. Stored run files are kept when it changes, and the new
+  manifest would misread them, so changing it later needs a new product id.
 - **Row-delta before gzip.** Each row stores the first sample, then
   differences mod 2^bits, which cut gzip output by about 21% overall (MSLET 32%,
   directions 30%). It is lossless, and decoding is a running sum.

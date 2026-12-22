@@ -2,10 +2,12 @@ import copy
 import json
 import shutil
 
+import numpy as np
 import pytest
 
 from wxtrend.alignment import utc
-from wxtrend.config import DEFAULT_CONFIG_DIR, ConfigError, load_config, parse_config, read_config
+from wxtrend.config import DEFAULT_CONFIG_DIR, Band, ConfigError, load_config, parse_config, read_config
+from wxtrend.fields import decode_band, encode_band
 
 
 def raw():
@@ -140,6 +142,12 @@ def test_products_of_one_model_share_its_settings():
         lambda r: r["models"]["aigfs"]["fields"].pop("precip"),  # precip_type false without precip
         lambda r: r["models"]["aigfs"]["source"]["files"].update(sfc="https://x/{nope}.grib2"),
         lambda r: r["models"]["gfs"]["products"]["gfs"].update(archive="all"),
+        lambda r: r["models"]["gfs"]["products"]["gfs"].update(archive=[]),
+        lambda r: r["models"]["gfs"]["products"]["gfs"].update(archive=["t2m", "t2m"]),
+        lambda r: r["models"]["gfs"]["products"]["gfs"].update(archive=["refc"]),  # GFS doesn't provide it
+        lambda r: r["models"]["gfs"]["products"]["gfs"].update(nodata="yes"),
+        lambda r: r["models"]["gfs"]["products"]["gfs"].update(archive=[["t2m"]]),
+        lambda r: r["models"]["gfs"]["products"]["gfs"].update(no_data=True),  # misspelled
         lambda r: r["models"]["gfs"]["source"].update(mean_index_urls={"384": "https://x/{fhr}.index"}),  # ECMWF only
         lambda r: r["models"]["ecmwf-ens"]["source"]["mean_index_urls"].pop("360"),  # steps past 240 uncovered
         lambda r: r["models"]["ecmwf-ens"]["source"]["mean_index_urls"].update({"360": "https://x/{nope}.index"}),
@@ -241,6 +249,48 @@ def test_archive_keeps_every_frame_only_where_the_source_forgets():
         "aifs": "f000", "aigefs": "full", "aigfs": "full", "ecmwf": "f000", "ecmwf-ens": "f000", "gefs": "f000",
         "gfs": "f000", "hgefs": "full", "gdps": "full", "icon": "full",
     }
+
+
+def test_regional_grids():
+    grids = load_config().grids
+    assert (grids["conus005"].nx, grids["conus005"].ny) == (1201, 601)
+    assert (grids["hi0025"].nx, grids["hi0025"].ny) == (261, 161)
+
+
+def test_a_product_can_archive_some_fields():
+    r = raw()
+    r["models"]["gfs"]["products"]["gfs"]["archive"] = ["wspd250", "hgt500"]
+    assert parse_config(r).product("gfs").archive == ("wspd250", "hgt500")
+
+
+def test_a_nodata_product_reserves_a_missing_value_in_every_band():
+    """HRRR leaves about a tenth of conus005 empty. The model's other products, and the catalog, keep
+    their encodings: changing those would need new field ids."""
+    r = raw()
+    r["models"]["gfs"]["products"]["gfs-mainland"] = {"grid": "conus005", "regrid": True, "nodata": True}
+    cfg = parse_config(r)
+    assert cfg.product("gfs").fields == load_config().product("gfs").fields
+    p = cfg.product("gfs-mainland")
+    for f in p.fields:
+        for b in f.bands:
+            assert b.nodata == (255 if b.dtype == "uint8" else 65535), f.id
+    assert p.field("t2m").bands[0].scale == 1
+    # 360/256 degree directions use every code, so they give one up
+    direction = p.field("wdir250").bands[0]
+    assert direction.scale == 360 / 255
+    values = np.array([0.0, 90.0, 359.9, 200.0, np.nan])
+    stored = encode_band(values, direction)
+    assert stored.tolist() == [0, 64, 0, 142, 255]
+    back = decode_band(stored, direction)
+    assert np.isnan(back[4]) and np.abs(back[[0, 1, 3]] - values[[0, 1, 3]]).max() <= 360 / 255 / 2
+
+
+def test_simulated_radar_stores_no_echo_as_zero():
+    """HRRR writes -10 dBZ for no echo and GFS -20: both are 0 here."""
+    bands = raw()["fields"]["refc"]["bands"]
+    assert len(bands) == 1
+    band = Band(**bands[0])
+    assert decode_band(encode_band(np.array([-20.0, -10.0, 0.0, 35.25, 74.625]), band), band).tolist() == [0, 0, 0, 35, 74.5]
 
 
 def test_noaa_ai_and_ensemble_mean_products():

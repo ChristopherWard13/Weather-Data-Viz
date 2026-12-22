@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { config, gridCovers, growBox, MIN_STATE_BOX, regionById, regionDepth } from "../src/config";
+import { checkProductRegions, config, gridCovers, growBox, MIN_STATE_BOX, regionById, regionDepth } from "../src/config";
 import { regionAt, stateAt } from "../src/basemap";
 import { centralMeridian, fitProjection } from "../src/projection";
 import { extreme } from "../src/views/util";
@@ -23,6 +23,25 @@ describe("regions", () => {
   it("are covered by the global grid", () => {
     for (const r of config.regions) expect(gridCovers("na025", r.box), r.id).toBe(true);
     expect(gridCovers("na025", { lat: [10, 20], lon: [-100, -90] })).toBe(false);
+  });
+
+  it("have the regional grids over the mainland and Hawaii, not North America", () => {
+    const mainland = config.regions.filter((r) => gridCovers("conus005", r.box)).map((r) => r.id);
+    expect(mainland).toEqual(expect.arrayContaining(["northwest", "splains", "southeast", "northeast"]));
+    expect(mainland).not.toContain("na");
+    expect(mainland).not.toContain("hawaii");
+    expect(config.regions.filter((r) => gridCovers("hi0025", r.box)).map((r) => r.id)).toEqual(["hawaii"]);
+  });
+
+  it("can be limited for a product, to regions its grid covers", () => {
+    const check = (regions?: string[]) => () => checkProductRegions("x", { grid: "conus005", regions });
+    expect(check()).not.toThrow();
+    expect(check(["us", "northeast"])).not.toThrow();
+    expect(check(["us", "nowhere"])).toThrow("nowhere");
+    expect(check(["na"])).toThrow("na"); // bigger than the grid
+    expect(check(["ny"])).toThrow("ny"); // states follow their region
+    expect(check([])).toThrow("empty");
+    expect(config.products.every((p) => p.regions === null)).toBe(true); // globals cover everything
   });
 
   it("find the region under a point from the merged state polygons", () => {

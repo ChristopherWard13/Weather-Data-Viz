@@ -5,5 +5,19 @@
     "lon_min": -170.0,
     "lon_max": -50.0,
     "resolution_deg": 0.25
+  },
+  "conus005": {
+    "lat_min": 22.0,
+    "lat_max": 52.0,
+    "lon_min": -126.0,
+    "lon_max": -66.0,
+    "resolution_deg": 0.05
+  },
+  "hi0025": {
+    "lat_min": 18.5,
+    "lat_max": 22.5,
+    "lon_min": -161.0,
+    "lon_max": -154.5,
+    "resolution_deg": 0.025
   }
 }

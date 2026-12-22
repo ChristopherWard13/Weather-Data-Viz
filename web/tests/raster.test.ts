@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shadePrecip, shadeScalar } from "../src/raster";
+import { shadeBinned, shadePrecip, shadeScalar } from "../src/raster";
 import { buildLut, PTYPE_COLORS, redBlue, rgbaOf } from "../src/palettes";
 import type { Lookup } from "../src/projection";
 
@@ -21,6 +21,17 @@ describe("shadeScalar", () => {
     expect(e[0]).toBeGreaterThan(e[2]); // red
     expect(Math.min(mid[0], mid[1], mid[2])).toBeGreaterThan(235);
     expect(outside[3]).toBe(0);
+  });
+});
+
+describe("missing points", () => {
+  it("are transparent for amounts, not dry ground", () => {
+    const dry: [number, number, number, number] = [1, 2, 3, 255];
+    const amount = Float32Array.of(0, NaN, 0, NaN); // the east column is outside the model
+    const precip = new Uint8ClampedArray(16), binned = new Uint8ClampedArray(16);
+    shadePrecip(precip, lookup, amount, Float32Array.of(0, NaN, 0, NaN), 2, dry);
+    shadeBinned(binned, lookup, amount, 2, [0.1], [[9, 9, 9, 255]], dry);
+    for (const out of [precip, binned]) for (const k of [1, 2]) expect(px(out, k)).toEqual([0, 0, 0, 0]);
   });
 });
 

@@ -64,7 +64,7 @@ const PRECIP_RGBA: Record<number, [number, number, number, number][]> = Object.f
 /**
  * Shade 6-h precipitation by type: the amount is sampled bilinearly and
  * binned; the type (a category) is taken from the nearest grid point. Dry
- * pixels get `dry`.
+ * pixels get `dry`; those beside a nodata point are transparent.
  */
 export function shadePrecip(
   out: Uint8ClampedArray, lookup: Lookup, qpf: Float32Array, ptype: Float32Array, nx: number,
@@ -74,8 +74,8 @@ export function shadePrecip(
   for (let k = 0, o = 0; k < index.length; k++, o += 4) {
     let c = OUTSIDE;
     if (index[k] >= 0) {
-      c = dry;
       const v = sample(qpf, lookup, k, nx);
+      c = v !== v ? OUTSIDE : dry;
       if (v >= QPF_BINS[0]) {
         let b = 0;
         while (b + 1 < QPF_BINS.length && v >= QPF_BINS[b + 1]) b++;
@@ -89,7 +89,8 @@ export function shadePrecip(
 
 /**
  * Shade an amount in bins (window totals): sampled bilinearly, then the
- * color of the bin it falls in. Below the first bin is dry ground.
+ * color of the bin it falls in. Below the first bin is dry ground; beside a
+ * nodata point is transparent.
  */
 export function shadeBinned(
   out: Uint8ClampedArray, lookup: Lookup, values: Float32Array, nx: number,
@@ -100,8 +101,8 @@ export function shadeBinned(
   for (let k = 0, o = 0; k < index.length; k++, o += 4) {
     let c = OUTSIDE;
     if (index[k] >= 0) {
-      c = dry;
       const v = sample(values, lookup, k, nx);
+      c = v !== v ? OUTSIDE : dry;
       if (v >= bins[0]) {
         let b = 0;
         while (b + 1 < n && v >= bins[b + 1]) b++;
