@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from wxtrend.catalog import (
+    CATEGORICAL_VARS,
     FILE_KEYS,
     FILE_WINDOWS,
     GRIB_KEYS,
@@ -9,6 +10,7 @@ from wxtrend.catalog import (
     MEAN_CHECK_FIELDS,
     MEAN_CHECKS,
     MEMBER_PRODUCTS,
+    NOAA_KEYS,
     RECIPES,
     Need,
     grib_vars_for,
@@ -29,8 +31,9 @@ PRODUCTS = sorted(CFG.products.values(), key=lambda p: p.id)
 def test_every_configured_field_has_a_recipe(product):
     recipes = recipes_for(product.model.id)
     assert {f.id for f in product.fields} <= set(recipes)
-    # Per-file sources name their variables in FILE_KEYS; the others are matched by GRIB_KEYS
-    known = set(FILE_KEYS) if product.model.adapter in FILE_ADAPTERS else set(GRIB_KEYS)
+    # Per-file sources name their variables in FILE_KEYS and noaa_idx in NOAA_KEYS; the others are matched by GRIB_KEYS
+    known = set(FILE_KEYS if product.model.adapter in FILE_ADAPTERS
+                else NOAA_KEYS if product.model.adapter == "noaa_idx" else GRIB_KEYS)
     for fid, r in recipes.items():
         # A members need may name a product of each member's own messages
         assert {n.var for n in r.needs if not (n.kind == "members" and n.var in MEMBER_PRODUCTS)} <= known, fid
@@ -373,3 +376,42 @@ def test_icon_heights_from_geopotential_and_gust_is_the_last_hours_maximum():
         55308 / 9.80665)
     assert [n.var for n in RECIPES["icon"]["gust"].needs] == ["vmax10"]
     assert FILE_KEYS["vmax10"][3] == "last_hour" and FILE_KEYS["i10fg"][3] == "instant"
+
+
+# ------------------------------------------------------------------ noaa_idx: HRRR, RRFS
+
+
+@pytest.mark.parametrize("model_id", ["hrrr", "rrfs"])
+def test_noaa_idx_models_name_one_message_for_each_variable_their_recipes_read(model_id):
+    model = CFG.models[model_id]
+    product = next(p for p in PRODUCTS if p.model.id == model_id)
+    recipes = recipes_for(model_id)
+    read = {n.var for f in product.fields for n in recipes[f.id].needs}
+    assert read == {v for v, *_ in model.messages} and read <= set(NOAA_KEYS)
+    assert {f.id for f in product.fields} == set(recipes)
+    assert all(NOAA_KEYS[v][3] in FILE_WINDOWS for v in read)
+
+
+def test_regional_amounts_reach_back_six_hours_and_types_three():
+    keys = lambda fid, f: {n.key for n in RECIPES["hrrr"][fid].needs_at(f)}  # noqa: E731
+    assert keys("snow", 6) == {"sf"} and keys("snow", 9) == {"sf", "sf@-6"}  # F000 has no totals
+    flags = {"rain_now", "snow_now", "icep_now", "fzra_now"}
+    assert keys("precip", 6) == {"tp", "tp@-3", "sf"} | flags | {f"{v}@-3" for v in flags}
+    assert keys("precip", 9) == keys("precip", 6) | {"tp@-6", "sf@-6"}
+    # Their flags are codes; GFS's and GEFS's are fractions, and still averaged when regridded
+    assert flags <= CATEGORICAL_VARS and not {"crain", "csnow", "cicep", "cfrzr"} & CATEGORICAL_VARS
+
+
+def test_regional_precipitation_by_hand():
+    a = lambda *v: np.array([v], dtype=float)  # noqa: E731
+    dry = {f"{v}{o}": a(0, 0) for v in ("icep_now", "fzra_now") for o in ("", "@-3")}
+    # Totals (mm) at f-6, f-3 and f. First point: 10 mm of rain, then 2.7 of snow. Second: 2.7, then 10.
+    g = {"tp@-6": a(5, 5), "tp@-3": a(15, 7.7), "tp": a(17.7, 17.7), "sf": a(4, 11), "sf@-6": a(1, 1),
+         "rain_now": a(0, 0), "rain_now@-3": a(1, 1), "snow_now": a(1, 1), "snow_now@-3": a(0, 0), **dry}
+    out = RECIPES["hrrr"]["precip"].compute(g, None)
+    np.testing.assert_allclose(out["qpf"], [[0.5, 0.5]])  # 12.7 mm
+    assert out["ptype"].tolist() == [[1, 2]]
+    np.testing.assert_allclose(RECIPES["rrfs"]["snow"].compute(g, None)["sf"], [[3 / 25.4, 10 / 25.4]])
+    # At F006 there's no earlier total: the first 3 hours are the total at F003 itself
+    first = {k: v for k, v in g.items() if k not in ("tp@-6", "sf@-6")}
+    np.testing.assert_allclose(RECIPES["hrrr"]["precip"].compute(first, None)["qpf"], [[17.7 / 25.4] * 2])

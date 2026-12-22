@@ -801,6 +801,282 @@ def test_herbie_not_found_stays_retryable(tmp_path):
     assert in_worker(_herbie_missing, tmp_path) == "UpstreamMissing"
 
 
+# ------------------------------------------------------------------ HRRR and RRFS (noaa_idx)
+
+
+class AwsServer(FakeNomads):
+    """S3: one range at a time. A multi-range GET gets the whole file (checked on both buckets, 2026-12-22)."""
+
+    def __init__(self, files):
+        super().__init__(files)
+        self._lock = threading.Lock()
+
+    def get(self, url, headers=None, timeout=None):
+        with self._lock:  # ranges are read from several threads
+            many = "," in (headers or {}).get("Range", "")
+            self.ignore_ranges = many
+            return super().get(url, headers=headers, timeout=timeout)
+
+    def head(self, url, timeout=None):
+        return NomadsResponse(200, headers={"Content-Length": str(len(self.objects[url]))})
+
+
+def _wording(start: int, step: int) -> str:
+    """wgrib2's: whole days are worded in days when the window starts at a whole day too."""
+    return f"{start // 24}-{step // 24} day acc fcst:" if start % 24 == step % 24 == 0 else f"{start}-{step} hour acc fcst:"
+
+
+# What falls in each 3 h (mm) and the flags at its end, west and east of 97.5W:
+#   hour   west                       east
+#   F021   9 mm, rain flag            2 mm, no flag
+#   F024   3 mm, snow and rain flags  2 mm, no flag
+# so west is rain (9 + 3 against 3), and east, never flagged, goes by its snowfall.
+RAIN_BY = {3: (1, 1), 6: (2, 2), 9: (2, 2), 12: (2, 2), 15: (2, 2), 18: (2, 2), 21: (11, 4), 24: (14, 6), 27: (15, 7)}
+SNOW_BY = {3: (0, 0), 6: (0, 0.5), 9: (0, .5), 12: (0, .5), 15: (0, .5), 18: (0, .5), 21: (0, 2), 24: (3, 4), 27: (3, 4)}
+
+
+def _noaa_messages(grid: str, step: int, rrfs: bool) -> tuple[list, list]:
+    """(surface, upper-air) .idx lines and messages, with the look-alikes that sit beside them in the real files."""
+    from .grib import projected_message, projected_points
+
+    lats, lons = projected_points(grid)
+    if grid == "mercator":
+        lons = lons - 97.5 + 157.75  # split Hawaii's down its middle
+    split = lambda pair: np.where(lons < -97.5, *pair)  # noqa: E731
+    m = lambda param, surface, level, values, **kw: projected_message(  # noqa: E731
+        param, surface, level, values, grid=grid, step=step, **kw)
+    now = f"{step} hour fcst:" if step else "anl:"
+    snow = (0, 1, 50) if rrfs else (0, 1, 13)
+    snow_name = "TSNOWP" if rrfs else "WEASD"
+    sfc = [
+        ("REFC:entire atmosphere (considered as a single layer):" if rrfs else "REFC:entire atmosphere:") + now,
+        "GUST:surface:" + now, ("MSLET" if rrfs else "MSLMA") + ":mean sea level:" + now,
+        "WEASD:surface:" + now, "TMP:2 m above ground:" + now, "DPT:2 m above ground:" + now,
+        "UGRD:10 m above ground:" + now, "VGRD:10 m above ground:" + now,
+        "CRAIN:surface:" + now, "CSNOW:surface:" + now, "CICEP:surface:" + now, "CFRZR:surface:" + now,
+    ]
+    sfc = list(zip(sfc, [
+        m((0, 16, 5 if rrfs else 196), 200 if rrfs else 10, None, split((-20.0 if rrfs else -10.0, 40.0))),
+        m((0, 2, 22), 1, None, 10.0), m((0, 3, 192 if rrfs else 198), 101, None, 101000.0),
+        m((0, 1, 13), 1, None, 500.0),  # snow on the ground
+        m((0, 0, 0), 103, 2, 273.15 + lats), m((0, 0, 6), 103, 2, 263.15),
+        m((0, 2, 2), 103, 10, 0.0), m((0, 2, 3), 103, 10, 10.0),  # straight up the grid
+        m((0, 1, 33), 1, None, split((float(step >= 21), 0.0))), m((0, 1, 36), 1, None, split((float(step >= 24), 0.0))),
+        m((0, 1, 35), 1, None, 0.0), m((0, 1, 34), 1, None, 0.0),
+    ]))
+    if step:
+        last_hour = [("APCP:surface:" + _wording(step - 1, step), m((0, 1, 8), 1, None, 77.0, start_step=step - 1)),
+                     (f"{snow_name}:surface:" + _wording(step - 1, step), m(snow, 1, None, 66.0, start_step=step - 1))]
+        totals = [("APCP:surface:" + _wording(0, step), m((0, 1, 8), 1, None, split(RAIN_BY[step]), start_step=0)),
+                  (f"{snow_name}:surface:" + _wording(0, step), m(snow, 1, None, split(SNOW_BY[step]), start_step=0))]
+        sfc += last_hour + totals if rrfs else totals + last_hour
+    upper = [
+        ("UGRD:250 mb:" + now, m((0, 2, 2), 100, 25000, 40.0)), ("VGRD:250 mb:" + now, m((0, 2, 3), 100, 25000, 0.0)),
+        ("HGT:500 mb:" + now, m((0, 3, 5), 100, 50000, 5500 + lats)), ("TMP:500 mb:" + now, m((0, 0, 0), 100, 50000, 250.0)),
+        ("UGRD:500 mb:" + now, m((0, 2, 2), 100, 50000, 20.0)), ("VGRD:500 mb:" + now, m((0, 2, 3), 100, 50000, 0.0)),
+        ("TMP:850 mb:" + now, m((0, 0, 0), 100, 85000, 263.15)),
+    ]
+    return sfc, upper
+
+
+def _noaa_fetch(product_id: str, fhr: int, fields: list[str], tmp: Path, nomads_gone: bool = False, change=None):
+    import os
+
+    from wxtrend.net import PacedSession
+
+    os.environ["WXTREND_REGRID_CACHE"] = str(tmp / "regrid")
+    product = CFG.product(product_id)
+    rrfs = product.model.id == "rrfs"
+    grid = "mercator" if product_id == "rrfs-hi" else "lambert"
+    aws, nomads = {}, {}
+    for step in sorted({f for f in (fhr, fhr - 3, fhr - 6) if f >= 0}):
+        sfc, upper = _noaa_messages(grid, step, rrfs)
+        if change and step == fhr:
+            sfc = change(sfc)
+        if rrfs:
+            aws[product.model.file_url_for("2dfld", INIT, step)] = wgrib2_index(sfc)
+            nomads[product.model.file_url_for("prslev", INIT, step)] = wgrib2_index(upper)
+        else:
+            aws[product.model.file_url_for("sfc", INIT, step)] = wgrib2_index(upper + sfc)
+    fetch.IDX_MERGE_GAP = 0  # these files are smaller than the real gap
+    fetch._idx_session = AwsServer(aws)
+    server = FakeNomads({} if nomads_gone else nomads)
+    fetch._nomads = PacedSession(server, 0.0)
+    out = fetch_hour(product, INIT, fhr, fields, tmp)
+    return out, fetch._idx_session.requests, server.requests
+
+
+def _display_axes(grid):
+    return ((grid.lat_max - grid.resolution * np.arange(grid.ny))[:, None],
+            (grid.lon_min + grid.resolution * np.arange(grid.nx))[None, :])
+
+
+@pytest.mark.parametrize("product_id", ["hrrr", "rrfs-conus"])
+def test_noaa_idx_adapter_end_to_end(tmp_path, product_id):
+    product = CFG.product(product_id)
+    out, aws, nomads = in_worker(_noaa_fetch, product_id, 24, [f.id for f in product.fields], tmp_path)
+    lat, lon = _display_axes(product.grid)
+    shape = (product.grid.ny, product.grid.nx)
+    here = np.isfinite(out["t2m"]["temp"])
+    assert 0.85 < here.mean() < 0.95 and not here[0, 0] and not here[-1, -1]  # the corners are outside the model
+    near = lambda got, want, atol: np.testing.assert_allclose(  # noqa: E731
+        got[here], np.broadcast_to(want, shape)[here], atol=atol)
+    near(out["t2m"]["temp"], lat * 9 / 5 + 32, 0.2)  # rows the right way up
+    near(out["hgt500"]["hgt"], 5500 + lat, 0.1)
+    near(out["d2m"]["dewpt"], 14, 0.01)
+    near(out["t850"]["temp"], -10, 0.01)
+    near(out["gust"]["gust"], 19.4384, 1e-3)
+    near(out["mslp"]["mslp"], 1010, 0.01)
+    # The wind blows up the grid. At 97.5W that's from the south; 20 degrees either side the
+    # grid's north leans by sin(38.5) x 20 = 12.45 degrees: to the east in the east
+    near(out["wspd10"]["speed"], 19.4384, 0.1)  # rotation doesn't change it
+    row = 280
+    for at, want in ((-97.5, 180.0), (-77.5, 192.45), (-117.5, 167.55)):
+        assert out["wdir10"]["dir"][row, round((at + 126) / 0.05)] == pytest.approx(want, abs=0.05)
+    assert out["wdir250"]["dir"][row, round((-77.5 + 126) / 0.05)] == pytest.approx(282.45, abs=0.05)
+    assert np.isfinite(out["vort500"]["vort"]).mean() > 0.8
+
+    west, east = here & (lon < -99), here & (lon > -96)
+    # Totals at F024 less F018: 12 and 4 mm, never the last hour's 77
+    np.testing.assert_allclose(out["precip"]["qpf"][west], 12 / 25.4, atol=1e-5)
+    np.testing.assert_allclose(out["precip"]["qpf"][east], 4 / 25.4, atol=1e-5)
+    # 3 and 3.5 mm of snow, neither the last hour's 66 nor the 500 on the ground
+    np.testing.assert_allclose(out["snow"]["sf"][west], 3 / 25.4, atol=1e-5)
+    np.testing.assert_allclose(out["snow"]["sf"][east], 3.5 / 25.4, atol=1e-5)
+    assert set(np.unique(out["precip"]["ptype"][west])) == {1} and set(np.unique(out["precip"]["ptype"][east])) == {2}
+    assert np.isnan(out["precip"]["ptype"][~here]).all()
+    # No echo is 0, whichever number the model writes for it, and pulls nothing below 0 beside a storm
+    np.testing.assert_allclose(out["refc"]["refc"][west], 0, atol=1e-6)
+    np.testing.assert_allclose(out["refc"]["refc"][east], 40, atol=1e-3)
+    assert np.nanmin(out["refc"]["refc"]) >= 0
+
+    # Three hours' indexes from AWS, and never two ranges in one GET there
+    assert [u.rsplit(".f", 1)[1] if "rrfs" in u else u[-14:] for u, r in aws if r is None] == (
+        ["024.conus.grib2.idx", "021.conus.grib2.idx", "018.conus.grib2.idx"] if product_id == "rrfs-conus"
+        else ["cf24.grib2.idx", "cf21.grib2.idx", "cf18.grib2.idx"])
+    assert not any("," in (r or "") for _, r in aws)
+    if product_id == "hrrr":
+        assert nomads == []
+    else:  # upper air at f only: the index, then one multi-range GET (the unneeded TMP:500 mb splits it)
+        assert [u.rsplit("/", 1)[1] for u, _ in nomads] == [
+            "rrfs.t00z.prslev.3km.f024.conus.grib2.idx", "rrfs.t00z.prslev.3km.f024.conus.grib2"]
+        assert nomads[1][1].count(",") == 1
+
+
+def test_hawaiis_rrfs_reads_its_own_files_and_fills_its_grid(tmp_path):
+    product = CFG.product("rrfs-hi")
+    out, aws, nomads = in_worker(_noaa_fetch, "rrfs-hi", 6, [f.id for f in product.fields], tmp_path)
+    assert all(".2dfld.2p5km." in u and ".hi." in u for u, _ in aws) and all(".prslev.2p5km." in u for u, _ in nomads)
+    for f in product.fields:
+        for band, v in out[f.id].items():
+            ok = np.isfinite(v)
+            assert ok[1:-1, 1:-1].all() and (ok.all() or f.id == "vort500"), (f.id, band)
+    np.testing.assert_allclose(out["wdir10"]["dir"], 180, atol=1e-6)  # Mercator: grid north is north
+    # F006: the total is the 6-h amount, and nothing is read from F000
+    np.testing.assert_allclose(out["precip"]["qpf"], 2 / 25.4, atol=1e-5)
+    assert not any(".f000." in u for u, _ in aws)
+
+
+def test_f000_has_no_amounts_to_read(tmp_path):
+    fields = [f.id for f in CFG.product("rrfs-hi").fields_for_hour(0)]
+    assert "precip" not in fields and "snow" not in fields and "refc" in fields
+    out, aws, _ = in_worker(_noaa_fetch, "rrfs-hi", 0, fields, tmp_path)
+    assert set(out) == set(fields) and all(".f000." in u for u, _ in aws)
+
+
+def test_rrfs_hour_gone_from_nomads_is_not_published_but_its_surface_still_reads(tmp_path):
+    # NOMADS keeps 2 days and AWS keeps everything: the upper air is gone for good (not
+    # retried, and no failure), and is found out before anything is downloaded from AWS
+    with pytest.raises(fetch.NotPublished, match="prslev.*no index at https://nomads"):
+        in_worker(_noaa_fetch, "rrfs-hi", 6, ["t2m", "hgt500"], tmp_path, True)
+    out, _, nomads = in_worker(_noaa_fetch, "rrfs-hi", 6, ["t2m", "precip"], tmp_path, True)
+    assert set(out) == {"t2m", "precip"} and nomads == []
+
+
+def _drop_total(sfc):
+    return [x for x in sfc if not x[0].startswith("APCP:surface:0-")]
+
+
+def _second_total(sfc):
+    return sfc + [("APCP:surface:0-6 hour acc@(fcst,dt=1 hour):", dict(sfc)["APCP:surface:0-6 hour acc fcst:"])]
+
+
+def _mislabelled_total(sfc):
+    d = dict(sfc)
+    d["APCP:surface:0-6 hour acc fcst:"] = d["APCP:surface:5-6 hour acc fcst:"]
+    return list(d.items())
+
+
+def _swap_rows(sfc):
+    d = dict(sfc)
+    d["TMP:2 m above ground:6 hour fcst:"] = d["DPT:2 m above ground:6 hour fcst:"]
+    return list(d.items())
+
+
+@pytest.mark.parametrize("change,fields,error", [
+    (_drop_total, ["precip"], "0 messages match .*tp.*expected one"),
+    (_second_total, ["precip"], "2 messages match .*tp.*expected one"),
+    (_mislabelled_total, ["precip"], "accum over 5-6 h, not accum over 0-6 h"),
+    (_swap_rows, ["t2m"], r"parameter \(0, 0, 6\), not \(0, 0, 0\)"),
+])
+def test_noaa_idx_never_guesses_between_messages(tmp_path, change, fields, error):
+    with pytest.raises((UpstreamMissing, ValueError), match=error):
+        in_worker(_noaa_fetch, "rrfs-hi", 6, fields, tmp_path, False, change)
+
+
+def _rotated(uv_relative: bool, grid: str = "lambert"):
+    """The wind with grid-relative (0, 10) at every point, earth-relative, and the bearing of
+    the grid's own columns there, worked out from the points' coordinates alone."""
+    from .grib import projected_message, projected_points
+
+    lats, lons = projected_points(grid)
+    values, relative = {}, {}
+    for var, number, wind in (("u10", 2, 0.0), ("v10", 3, 10.0)):
+        data = projected_message((0, 2, number), 103, 10, wind, grid=grid, uv_relative=uv_relative)
+        values[var], key, relative[var] = fetch.read_noaa_message(data, var, INIT, 6)
+    out = fetch._earth_relative(values, relative, fetch._source_grids[key], "t")
+    dlat, dlon = lats[2:] - lats[:-2], lons[2:] - lons[:-2]
+    bearing = np.degrees(np.arctan2(dlon * np.cos(np.radians(lats[1:-1])), dlat))
+    return out["u10"][1:-1], out["v10"][1:-1], bearing, lons[1:-1]
+
+
+def test_lambert_winds_turn_with_the_grids_own_columns():
+    u, v, bearing, lons = in_worker(_rotated, True)
+    assert bearing[lons > -80].min() > 9 and bearing[lons < -115].max() < -9  # leaning opposite ways
+    np.testing.assert_allclose(np.degrees(np.arctan2(u, v)), bearing, atol=0.1)
+    np.testing.assert_allclose(np.hypot(u, v), 10, atol=1e-6)
+
+
+def test_winds_flagged_earth_relative_are_left_alone():
+    u, v, *_ = in_worker(_rotated, False)
+    assert np.all(u == 0) and np.all(v == 10)
+    u, v, bearing, _ = in_worker(_rotated, True, "mercator")
+    np.testing.assert_allclose(bearing, 0, atol=1e-6)
+    np.testing.assert_allclose(u, 0, atol=1e-9)
+
+
+def test_winds_on_a_grid_that_cant_be_rotated_are_refused():
+    winds = {"u10": np.zeros((2, 2)), "v10": np.ones((2, 2))}
+    unknown = fetch.SourceGrid(np.zeros((2, 2)), np.zeros((2, 2)), None)
+    with pytest.raises(ValueError, match="can't rotate"):
+        fetch._earth_relative(winds, {"u10": True, "v10": True}, unknown, "t")
+    assert fetch._earth_relative(winds, {"u10": False, "v10": False}, unknown, "t") == winds
+    for values, flags in (({"u10": winds["u10"]}, {"u10": True}), (winds, {"u10": True, "v10": False})):
+        with pytest.raises(ValueError, match="read together"):
+            fetch._earth_relative(values, flags, unknown, "t")
+
+
+def test_the_files_last_message_is_read_to_its_end():
+    url = CFG.product("hrrr").model.file_url_for("sfc", INIT, 6)
+    idx, blob = wgrib2_index([("GUST:surface:6 hour fcst:", b"a" * 5), ("TMP:850 mb:6 hour fcst:", b"b" * 7)])
+    fetch._idx_session = AwsServer({url: (idx, blob)})
+    try:
+        got = fetch._read_idx_messages(CFG.product("hrrr"), url, {"t850": ":TMP:850 mb:", "gust": ":GUST:"}, "t")
+    finally:
+        fetch._idx_session = None
+    assert got == {"t850": b"b" * 7, "gust": b"a" * 5}
+
+
 # ------------------------------------------------------------------ per-file sources: GDPS (MSC), ICON (DWD)
 
 

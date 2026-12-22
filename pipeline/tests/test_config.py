@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 from wxtrend.alignment import utc
-from wxtrend.config import DEFAULT_CONFIG_DIR, Band, ConfigError, load_config, parse_config, read_config
+from wxtrend.catalog import recipes_for
+from wxtrend.config import (
+    DEFAULT_CONFIG_DIR, Band, ConfigError, load_config, on_nomads, parse_config, read_config, run_total,
+)
 from wxtrend.fields import decode_band, encode_band
 
 
@@ -245,9 +248,12 @@ def test_archive_keeps_every_frame_only_where_the_source_forgets():
     """NOMADS keeps days, DWD a day and MSC a month; AWS and Google Cloud keep years, so the
     analysis hour is enough there."""
     cfg = load_config()
+    upper_air = ("wspd250", "wdir250", "hgt500", "vort500", "t850")
     assert {pid: p.archive for pid, p in cfg.products.items()} == {
         "aifs": "f000", "aigefs": "full", "aigfs": "full", "ecmwf": "f000", "ecmwf-ens": "f000", "gefs": "f000",
-        "gfs": "f000", "hgefs": "full", "gdps": "full", "icon": "full",
+        "gfs": "f000", "hgefs": "full", "gdps": "full", "icon": "full", "hrrr": "f000",
+        # RRFS: AWS keeps its surface file, so only what NOMADS has
+        "rrfs-conus": upper_air, "rrfs-hi": upper_air,
     }
 
 
@@ -399,7 +405,7 @@ def test_snowfall_encoding_and_where_it_comes_from(product):
     cfg = load_config()
     has = {pid for pid, p in cfg.products.items() if "snow" in [f.id for f in p.fields]}
     # no snow or type output: AIGFS, AIGEFS, HGEFS
-    assert has == {"gfs", "ecmwf", "aifs", "gefs", "ecmwf-ens", "gdps", "icon"}
+    assert has == {"gfs", "ecmwf", "aifs", "gefs", "ecmwf-ens", "gdps", "icon", "hrrr", "rrfs-conus", "rrfs-hi"}
 
 
 def test_gefs_members_are_its_30_perturbed_files():
@@ -413,4 +419,65 @@ def test_member_url_needs_a_herbie_source_with_members():
     r = copy.deepcopy(raw())
     r["models"]["aigfs"]["source"]["member_url"] = "https://x/{member}"
     with pytest.raises(ConfigError, match="member_url"):
+        parse_config(r)
+
+
+def test_hrrr_and_rrfs_products():
+    cfg = load_config()
+    hrrr, conus, hi = (cfg.product(p) for p in ("hrrr", "rrfs-conus", "rrfs-hi"))
+    for p, grid, last in ((hrrr, "conus005", 48), (conus, "conus005", 84), (hi, "hi0025", 84)):
+        assert p.grid.id == grid and p.regrid and p.nodata == (grid == "conus005")  # RRFS fills Hawaii's grid
+        assert p.fetch_hours == list(range(0, last + 1, 3)) and p.cycle_interval_hours == 6
+        assert p.lags == (6, 12, 24) and p.default_lag == 24 and p.retained_runs == 5
+        assert len(p.fields) == 14 and [f.id for f in p.fields if f.min_fhr] == ["precip", "snow"]
+        assert p.field("precip").min_fhr == p.field("snow").min_fhr == 6
+    init = utc(2026, 12, 21, 6)
+    assert hrrr.model.index_urls_for(init, 3) == [
+        "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261221/conus/hrrr.t06z.wrfsfcf03.grib2.idx"]
+    # An hour of RRFS is a file on AWS and one on NOMADS, and each product has its own two
+    for p, name in ((conus, "3km.f003.conus"), (hi, "2p5km.f003.hi")):
+        assert p.model.index_urls_for(init, 3) == [
+            f"https://noaa-rrfs-ops-pds.s3.amazonaws.com/rrfs.20261221/06/rrfs.t06z.2dfld.{name}.grib2.idx",
+            f"https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod/rrfs.20261221/06/rrfs.t06z.prslev.{name}.grib2.idx"]
+    # The archive keeps what only NOMADS has: every field read from its file, and nothing else
+    recipes = recipes_for("rrfs")
+    from_nomads = {fid for fid, r in recipes.items() if any(
+        on_nomads(conus.model.file_url_for(conus.model.message_for(n.var, 6)[0], init, 6)) for n in r.needs)}
+    assert set(conus.archive) == set(hi.archive) == from_nomads and hrrr.archive == "f000"
+
+
+def test_run_totals_are_worded_in_days_at_whole_days():
+    assert [run_total(f) for f in (3, 6, 24, 27, 48)] == ["0-3 hour", "0-6 hour", "0-1 day", "0-27 hour", "0-2 day"]
+    hrrr = load_config().product("hrrr").model
+    assert hrrr.message_for("sf", 24) == ("sfc", ":WEASD:surface:0-1 day acc")
+    assert hrrr.message_for("snow_now", 24) == ("sfc", ":CSNOW:surface:24 hour fcst:")
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda m: m["source"].pop("messages"), "needs messages"),
+    (lambda m: m["source"]["messages"]["t2m"].update(file="sfc"), "must be one of the source's files"),
+    (lambda m: m["source"]["messages"]["t2m"].update(serach="x"), "nothing else"),
+    (lambda m: m["source"]["messages"]["tp"].update(search=":APCP:surface:{a}-{f} hour acc"), "bad search template"),
+    (lambda m: m["source"]["messages"]["tp"].update(search=":APCP:(surface"), "bad search template"),
+    (lambda m: m["source"]["files"].update(natlev="https://x/{fhr}"), "no message is read from files"),
+    (lambda m: m["source"].pop("requests_per_minute"), "requests_per_minute"),
+    (lambda m: m["products"]["rrfs-hi"]["files"].pop("prslev"), "names each of the source's files"),
+    (lambda m: m["products"]["rrfs-hi"]["files"].update(prslev="https://x/{nope}"), "template"),
+    (lambda m: m["fields"]["t2m"].update(search=":TMP:"), "search regex"),
+])
+def test_invalid_noaa_idx_sources_rejected(mutate, message):
+    r = copy.deepcopy(raw())
+    mutate(r["models"]["rrfs"])
+    with pytest.raises(ConfigError, match=message):
+        parse_config(r)
+
+
+def test_only_noaa_idx_models_take_messages_and_product_files():
+    r = copy.deepcopy(raw())
+    r["models"]["aigfs"]["products"]["aigfs"]["files"] = r["models"]["aigfs"]["source"]["files"]
+    with pytest.raises(ConfigError, match="noaa_idx"):
+        parse_config(r)
+    r = copy.deepcopy(raw())
+    r["models"]["gfs"]["source"]["messages"] = {}
+    with pytest.raises(ConfigError, match="noaa_idx"):
         parse_config(r)

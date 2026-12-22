@@ -1,0 +1,72 @@
+{
+  "name": "RRFS",
+  "credit": "NOAA",
+  "snowfall": "RRFS's own snowfall, liquid equivalent: the 6-hour difference of its running total.",
+  "source": {
+    "adapter": "noaa_idx",
+    "files": {
+      "2dfld": "https://noaa-rrfs-ops-pds.s3.amazonaws.com/rrfs.{init:%Y%m%d}/{init:%H}/rrfs.t{init:%H}z.2dfld.3km.f{fhr:03d}.conus.grib2",
+      "prslev": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod/rrfs.{init:%Y%m%d}/{init:%H}/rrfs.t{init:%H}z.prslev.3km.f{fhr:03d}.conus.grib2"
+    },
+    "requests_per_minute": 60,
+    "messages": {
+      "u250": { "file": "prslev", "search": ":UGRD:250 mb:" },
+      "v250": { "file": "prslev", "search": ":VGRD:250 mb:" },
+      "t2m": { "file": "2dfld", "search": ":TMP:2 m above ground:" },
+      "d2m": { "file": "2dfld", "search": ":DPT:2 m above ground:" },
+      "u10": { "file": "2dfld", "search": ":UGRD:10 m above ground:" },
+      "v10": { "file": "2dfld", "search": ":VGRD:10 m above ground:" },
+      "gust": { "file": "2dfld", "search": ":GUST:surface:" },
+      "mslet": { "file": "2dfld", "search": ":MSLET:mean sea level:" },
+      "tp": { "file": "2dfld", "search": ":APCP:surface:{total} acc" },
+      "rain_now": { "file": "2dfld", "search": ":CRAIN:surface:{f} hour fcst:" },
+      "snow_now": { "file": "2dfld", "search": ":CSNOW:surface:{f} hour fcst:" },
+      "icep_now": { "file": "2dfld", "search": ":CICEP:surface:{f} hour fcst:" },
+      "fzra_now": { "file": "2dfld", "search": ":CFRZR:surface:{f} hour fcst:" },
+      "sf": { "file": "2dfld", "search": ":TSNOWP:surface:{total} acc" },
+      "gh500": { "file": "prslev", "search": ":HGT:500 mb:" },
+      "u500": { "file": "prslev", "search": ":UGRD:500 mb:" },
+      "v500": { "file": "prslev", "search": ":VGRD:500 mb:" },
+      "t850": { "file": "prslev", "search": ":TMP:850 mb:" },
+      "refc": { "file": "2dfld", "search": ":REFC:entire atmosphere" }
+    }
+  },
+  "cycle_interval_hours": 6,
+  "latency_minutes": 214,
+  "forecast_hours": { "min": 0, "max": 84, "step": 3, "model_max": 84 },
+  "lags_hours": [6, 12, 24],
+  "default_lag_hours": 24,
+  "fields": {
+    "wspd250": {},
+    "wdir250": {},
+    "t2m": {},
+    "d2m": {},
+    "wspd10": {},
+    "wdir10": {},
+    "gust": {},
+    "mslp": {},
+    "precip": { "min_fhr": 6 },
+    "snow": { "min_fhr": 6 },
+    "hgt500": {},
+    "vort500": {},
+    "t850": {},
+    "refc": {}
+  },
+  "products": {
+    "rrfs-conus": {
+      "grid": "conus005",
+      "regrid": true,
+      "nodata": true,
+      "archive": ["wspd250", "wdir250", "hgt500", "vort500", "t850"]
+    },
+    "rrfs-hi": {
+      "grid": "hi0025",
+      "regrid": true,
+      "archive": ["wspd250", "wdir250", "hgt500", "vort500", "t850"],
+      "files": {
+        "2dfld": "https://noaa-rrfs-ops-pds.s3.amazonaws.com/rrfs.{init:%Y%m%d}/{init:%H}/rrfs.t{init:%H}z.2dfld.2p5km.f{fhr:03d}.hi.grib2",
+        "prslev": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod/rrfs.{init:%Y%m%d}/{init:%H}/rrfs.t{init:%H}z.prslev.2p5km.f{fhr:03d}.hi.grib2"
+      }
+    }
+  }
+}

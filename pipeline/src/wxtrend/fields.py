@@ -29,6 +29,28 @@ def direction_from(u, v) -> np.ndarray:
     return np.degrees(np.arctan2(-u, -v)) % 360.0
 
 
+def lambert_rotation(lons, lov: float, latin1: float, latin2: float) -> np.ndarray:
+    """Degrees that a Lambert conformal grid's north leans clockwise from true north, at each longitude.
+
+        angle = n (λ − LoV),   n = sin φ₁ for one standard parallel
+
+    It's 0 on the central meridian ``lov``, positive east of it and negative west."""
+    p1, p2 = np.radians(latin1), np.radians(latin2)
+    if np.isclose(latin1, latin2):
+        n = np.sin(p1)
+    else:
+        n = np.log(np.cos(p1) / np.cos(p2)) / np.log(np.tan(np.pi / 4 + p2 / 2) / np.tan(np.pi / 4 + p1 / 2))
+    return n * ((np.asarray(lons, dtype=np.float64) - lov + 180.0) % 360.0 - 180.0)
+
+
+def rotate_to_earth(u, v, angle_deg) -> tuple[np.ndarray, np.ndarray]:
+    """Earth-relative (eastward, northward) wind from grid-relative u/v, where the grid's
+    north leans ``angle_deg`` clockwise from true north. The speed doesn't change."""
+    a = np.radians(angle_deg)
+    sin, cos = np.sin(a), np.cos(a)
+    return u * cos + v * sin, v * cos - u * sin
+
+
 def kelvin_to_f(k) -> np.ndarray:
     return (np.asarray(k, dtype=np.float64) - 273.15) * 9.0 / 5.0 + 32.0
 
@@ -91,6 +113,38 @@ def absolute_vorticity(u, v, grid: Grid) -> np.ndarray:
     return out
 
 
+# Vorticity from 3 km winds is mostly the couplets either side of thunderstorm
+# updrafts, not the troughs the 500 mb map is for. On conus005, unsmoothed RRFS
+# (2026-12-22 00Z F024) had 2,016 points past the encoding's ends (-272 to 289,
+# against GFS's -52 to 79) and a 0.1-99.9 % range of -81 to 102 (GFS -22 to
+# 56). So winds on grids finer than this scale are smoothed to it first. 0.15°
+# halves the same wavelength (0.8°) as the centred difference on na025 does, so
+# a regional map shows the detail a global one does: the range above becomes
+# -17 to 51 with nothing clipped. At 0.1°, 59 of RRFS's points still clipped.
+# (Over F000-F084 of that run, 16 points on five frames still reach -50.)
+VORTICITY_SCALE_DEG = 0.15
+
+
+def smooth_to_scale(values, resolution: float, scale: float = VORTICITY_SCALE_DEG) -> np.ndarray:
+    """``values`` on a regular grid, smoothed by a Gaussian of standard deviation ``scale``
+    degrees, or returned as they are on a grid no finer than that (na025).
+
+    The Gaussian is 1-2-1 passes along each axis: n of them have variance n/2
+    grid steps². A point with a missing neighbour (or at the grid's edge) skips
+    that axis's pass, so missing points stay missing, none are added, and a field
+    linear in latitude or longitude is unchanged right up to the edge.
+    """
+    if resolution >= scale:
+        return values
+    passes = round(2 * (scale / resolution) ** 2)
+    out = np.array(values, dtype=np.float64)
+    for a in (out, out.T):  # rows, then columns, in place
+        for _ in range(passes):
+            mean = (a[:-2] + 2 * a[1:-1] + a[2:]) / 4
+            a[1:-1] = np.where(np.isnan(mean), a[1:-1], mean)
+    return out
+
+
 def accumulation_delta(total, earlier) -> np.ndarray:
     """Amount between two running totals, total(f) − total(f − 6). Small negative
     differences (packing noise) become 0."""
@@ -144,6 +198,18 @@ def snow_share_ptype(qpf_in, liquid, snow, measurable: float = MEASURABLE_IN) ->
     out = np.where(snow >= 0.5 * liquid, PTYPE_SNOW, PTYPE_RAIN).astype(np.uint8)
     out[np.asarray(qpf_in) < measurable] = PTYPE_NONE
     return _missing_where(out, qpf_in)
+
+
+def flag_ptype(qpf_in, late, early, late_flags, early_flags, liquid, snow, measurable: float = MEASURABLE_IN) -> np.ndarray:
+    """HRRR's and RRFS's type over 6 hours, from instantaneous 0/1 flags (rain, snow, sleet,
+    freezing rain) at f and f-3, each weighted by the 3 hours of precipitation ending
+    then (``late``, ``early``). Ties go to the more impactful type, as in ``classify_ptype``.
+
+    Two instants miss much of what falls between them: where neither has a flag, it's
+    snow if the model's own 6-h ``snow`` is at least half of ``liquid``, else rain."""
+    scores = [late * a + early * b for a, b in zip(late_flags, early_flags)]
+    flagged = np.max(scores, axis=0) > 0
+    return np.where(flagged, classify_ptype(qpf_in, *scores, measurable), snow_share_ptype(qpf_in, liquid, snow, measurable))
 
 
 def unspecified_ptype(qpf_in, measurable: float = MEASURABLE_IN) -> np.ndarray:

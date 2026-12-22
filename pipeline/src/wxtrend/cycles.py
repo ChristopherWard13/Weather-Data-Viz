@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from .config import FILE_ADAPTERS, Product
+from .config import FILE_ADAPTERS, Product, on_nomads
 from .net import paced_session, retrying_session
 
 log = logging.getLogger(__name__)
@@ -112,6 +112,13 @@ def listing_exists_fn(requests_per_minute: int, timeout: float = 30.0) -> Exists
     return exists
 
 
+def by_host_exists_fn(requests_per_minute: int) -> ExistsFn:
+    """For hours split across hosts: NOMADS's files by directory listing, the rest by HEAD.
+    An hour counts as posted only once both hosts have it (``idx_urls`` names every file)."""
+    listed, headed = listing_exists_fn(requests_per_minute), http_exists_fn()
+    return lambda url: (listed if on_nomads(url) else headed)(url)
+
+
 def exists_fn_for(product: Product) -> ExistsFn:
     """How to check whether a product's index files are posted."""
     if product.model.adapter == "nomads":
@@ -119,6 +126,8 @@ def exists_fn_for(product: Product) -> ExistsFn:
     if product.model.adapter in FILE_ADAPTERS:
         # MSC and DWD publish no request limit: listings are spaced a tenth of a second apart
         return listing_exists_fn(product.model.requests_per_minute or 600)
+    if any(on_nomads(url) for _, url in product.model.files):  # RRFS: surface on AWS, upper air on NOMADS
+        return by_host_exists_fn(product.model.requests_per_minute or 60)
     return http_exists_fn()
 
 

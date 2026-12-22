@@ -133,3 +133,65 @@ def wgrib2_index(messages: list[tuple[str, bytes]], init: str = "2026100900") ->
         lines.append(f"{i}:{len(blob)}:d={init}:{desc}")
         blob += data
     return "\n".join(lines) + "\n", blob
+
+
+# HRRR's Lambert grid (also mainland RRFS's) and Hawaii's RRFS Mercator grid, with
+# their real corners and extents but coarse spacing: grid -> its GRIB keys
+PROJECTED = {
+    "lambert": {"Nx": 61, "Ny": 37, "latitudeOfFirstGridPointInDegrees": 21.138123,
+                "longitudeOfFirstGridPointInDegrees": 237.280472, "LoVInDegrees": 262.5, "LaDInDegrees": 38.5,
+                "Latin1InDegrees": 38.5, "Latin2InDegrees": 38.5, "DxInMetres": 89900, "DyInMetres": 88200},
+    "mercator": {"Nx": 33, "Ny": 23, "latitudeOfFirstGridPointInDegrees": 18.072699,
+                 "longitudeOfFirstGridPointInDegrees": 198.474999, "LaDInDegrees": 20.0,
+                 "latitudeOfLastGridPointInDegrees": 23.087799, "longitudeOfLastGridPointInDegrees": 206.13099,
+                 "DiInMetres": 25000, "DjInMetres": 25455},
+}
+
+
+def projected_message(param: tuple[int, int, int], surface: int, level: float | None, values, *, grid: str = "lambert",
+                      step: int = 6, start_step: int | None = None, uv_relative: bool = True,
+                      run: tuple[int, int] = (20261009, 0)) -> bytes:
+    """One message as HRRR and RRFS publish it, by WMO parameter and first fixed surface
+    (GRIB code table 4.5), on a ``PROJECTED`` grid scanned south to north.
+    ``start_step`` makes it an accumulation over start_step-step."""
+    import eccodes
+
+    h = eccodes.codes_grib_new_from_samples("GRIB2")
+    try:
+        eccodes.codes_set(h, "centre", 7)  # NCEP: the whole atmosphere's surface, 200, is its own code
+        eccodes.codes_set(h, "gridType", grid)
+        for k, v in {"shapeOfTheEarth": 6, "iScansNegatively": 0, "jScansPositively": 1, **PROJECTED[grid],
+                     "uvRelativeToGrid": int(uv_relative), "dataDate": run[0], "dataTime": run[1]}.items():
+            eccodes.codes_set(h, k, v)
+        if start_step is not None:
+            eccodes.codes_set(h, "productDefinitionTemplateNumber", 8)
+            eccodes.codes_set(h, "typeOfStatisticalProcessing", 1)
+            eccodes.codes_set(h, "stepRange", f"{start_step}-{step}")
+        else:
+            eccodes.codes_set(h, "step", step)
+        for k, v in zip(("discipline", "parameterCategory", "parameterNumber"), param):
+            eccodes.codes_set(h, k, v)
+        eccodes.codes_set(h, "typeOfFirstFixedSurface", surface)
+        eccodes.codes_set(h, "scaleFactorOfFirstFixedSurface", 0)
+        eccodes.codes_set(h, "scaledValueOfFirstFixedSurface", 0 if level is None else int(level))
+        eccodes.codes_set(h, "typeOfSecondFixedSurface", 255)
+        eccodes.codes_set(h, "bitsPerValue", 24)
+        shape = (PROJECTED[grid]["Ny"], PROJECTED[grid]["Nx"])
+        values = np.broadcast_to(np.asarray(values, dtype=np.float64), shape)
+        eccodes.codes_set_values(h, np.ascontiguousarray(values).ravel())
+        return eccodes.codes_get_message(h)
+    finally:
+        eccodes.codes_release(h)
+
+
+def projected_points(grid: str = "lambert") -> tuple[np.ndarray, np.ndarray]:
+    """(lats, lons -180..180) of a ``PROJECTED`` grid's points, (Ny, Nx), as ecCodes works them out."""
+    import eccodes
+
+    h = eccodes.codes_new_from_message(projected_message((0, 0, 0), 1, None, 0.0, grid=grid))
+    try:
+        shape = (PROJECTED[grid]["Ny"], PROJECTED[grid]["Nx"])
+        lats, lons = (eccodes.codes_get_array(h, k).reshape(shape) for k in ("latitudes", "longitudes"))
+        return lats, (lons + 180) % 360 - 180
+    finally:
+        eccodes.codes_release(h)

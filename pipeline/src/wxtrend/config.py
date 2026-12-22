@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_DIR = REPO_ROOT / "config"
@@ -35,14 +36,22 @@ DTYPES = {"uint8": 255, "uint16": 65535}
 #   nomads          NCEP's NOMADS server: one or more GRIB2 files per hour, each
 #                   with a wgrib2 .idx; each field names its file and a search
 #                   regex. Requests are paced to stay inside NOMADS's rate limit
+#   noaa_idx        NOAA files with a wgrib2 .idx on any host (HRRR, RRFS): the
+#                   model names one message per GRIB variable (its file and a
+#                   search regex), so recipes can read other steps of the run.
+#                   Files on NOMADS are paced and read in one multi-range GET;
+#                   elsewhere (AWS) each merged byte range is its own request
 #   msc_files       MSC's Datamart (GDPS): one GRIB2 file per variable and hour,
 #                   no index; the model maps each variable to its file
 #   dwd_icon        DWD's open data (ICON): as msc_files, but each file is on
 #                   ICON's icosahedral grid, whose cell coordinates come from
 #                   the run's clat/clon files
-ADAPTERS = ("herbie", "ecmwf_opendata", "nomads", "msc_files", "dwd_icon")
+ADAPTERS = ("herbie", "ecmwf_opendata", "nomads", "noaa_idx", "msc_files", "dwd_icon")
 SEARCH_ADAPTERS = ("herbie", "nomads")  # fields carry a wgrib2 .idx search regex
 FILE_ADAPTERS = ("msc_files", "dwd_icon")  # one file per variable and hour
+IDX_FILE_ADAPTERS = ("nomads", "noaa_idx")  # an hour is one or more GRIB2 files, each with an .idx
+
+NOMADS_HOST = "nomads.ncep.noaa.gov"
 
 # What the private archive keeps of each run (see archive.py): "full" is every
 # frame, for sources that keep runs less than a year; "f000" is the analysis
@@ -53,7 +62,9 @@ ARCHIVE_MODES = ("full", "f000")
 
 # What a model's "products" entry may hold. "regions" is the site's
 # (web/src/config.ts checks it); a misspelled key is refused, not ignored.
-PRODUCT_KEYS = {"grid", "regrid", "archive", "nodata", "regions"}
+# "files" is for noaa_idx models whose products read different files (RRFS's
+# mainland and Hawaii): it replaces the source's files for that product.
+PRODUCT_KEYS = {"grid", "regrid", "archive", "nodata", "regions", "files"}
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")  # field and grid ids
 _PRODUCT_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")  # model and product ids, e.g. nam-conus
@@ -61,6 +72,18 @@ _PRODUCT_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")  # model and product ids, e.g.
 
 class ConfigError(ValueError):
     pass
+
+
+def on_nomads(url: str) -> bool:
+    """Whether a file is on NOMADS, which limits requests a minute: its files are paced,
+    read in one multi-range GET, and checked by directory listing."""
+    return urlsplit(url).hostname == NOMADS_HOST
+
+
+def run_total(fhr: int) -> str:
+    """The window of a running total at ``fhr`` as wgrib2 words it: "0-6 hour", but
+    "0-1 day" at whole days (F024, F048, ...)."""
+    return f"0-{fhr // 24} day" if fhr % 24 == 0 else f"0-{fhr} hour"
 
 
 @dataclass(frozen=True)
@@ -166,7 +189,11 @@ class Model:
     herbie_member: str | None = None  # Herbie's ensemble member, e.g. "avg" (the GEFS mean)
     source: str | None = None  # Herbie source to fetch from, e.g. "aws"
     max_connections: int | None = None  # cap on concurrent requests to the source (None: no cap)
-    files: tuple[tuple[str, str], ...] = ()  # NOMADS: (kind, GRIB2 URL template) per file of an hour
+    files: tuple[tuple[str, str], ...] = ()  # IDX_FILE_ADAPTERS: (kind, GRIB2 URL template) per file of an hour
+    # noaa_idx: (variable, file kind, .idx regex template) of the one message
+    # holding each catalog.NOAA_KEYS variable. {f} is the hour of the file being
+    # read, {total} the wording of a running total there (run_total).
+    messages: tuple[tuple[str, str, str], ...] = ()
     requests_per_minute: int | None = None  # cap on requests to the source across all workers
     # ECMWF ensemble: (last step, index URL template) of each file holding the
     # ensemble's own mean ("em"), first match wins; and the number of perturbed
@@ -198,7 +225,7 @@ class Model:
         return self.index_url.format(init=init, fhr=fhr)
 
     def index_urls_for(self, init: datetime, fhr: int) -> list[str]:
-        """Every index the hour needs: NOMADS models split an hour across files, and the
+        """Every index the hour needs: NOMADS models and RRFS split an hour across files, and the
         ECMWF ensemble's hours also need the file with ECMWF's mean for that step."""
         if self.files:
             return [self.file_url_for(kind, init, fhr) + ".idx" for kind, _ in self.files]
@@ -215,6 +242,13 @@ class Model:
 
     def file_url_for(self, kind: str, init: datetime, fhr: int) -> str:
         return dict(self.files)[kind].format(init=init, fhr=fhr)
+
+    def message_for(self, var: str, fhr: int) -> tuple[str, str]:
+        """noaa_idx sources: (file kind, .idx regex) of the message holding ``var`` in hour ``fhr``'s files."""
+        for name, kind, search in self.messages:
+            if name == var:
+                return kind, search.format(f=fhr, total=run_total(fhr))
+        raise KeyError(f"{self.id}: no message for variable {var!r} in source.messages")
 
     def var_url_for(self, var: str, init: datetime, fhr: int) -> str:
         """Per-file sources: the file holding ``catalog.FILE_KEYS`` variable ``var`` at hour ``fhr``."""
@@ -400,14 +434,19 @@ def parse_config(raw: dict) -> Config:
             if src["adapter"] not in ADAPTERS:
                 raise ConfigError(f"model {mid}: adapter must be one of {ADAPTERS}")
             herbie = src["adapter"] == "herbie"
-            files = tuple(src["files"].items()) if src["adapter"] == "nomads" else ()
+            split = src["adapter"] in IDX_FILE_ADAPTERS
+            noaa_idx = src["adapter"] == "noaa_idx"
+            files = tuple(src["files"].items()) if split else ()
             mean_files = tuple(sorted((int(k), v) for k, v in src.get("mean_index_urls", {}).items()))
             if mean_files and src["adapter"] != "ecmwf_opendata":
                 raise ConfigError(f"model {mid}: only ECMWF open-data sources take mean_index_urls")
             if "member_url" in src and not (herbie and "members" in src):
                 raise ConfigError(f"model {mid}: member_url is for Herbie sources, beside \"members\"")
-            if src["adapter"] == "nomads" and not files:
-                raise ConfigError(f"model {mid}: a NOMADS source needs at least one file")
+            if split and not files:
+                raise ConfigError(f"model {mid}: a {'NOMADS' if not noaa_idx else 'noaa_idx'} source needs at least one file")
+            if noaa_idx != ("messages" in src):
+                raise ConfigError(f"model {mid}: a noaa_idx source, and only one, needs messages")
+            messages = _messages(mid, src["messages"], files) if noaa_idx else ()
             per_file = src["adapter"] in FILE_ADAPTERS
             if per_file and not (src.get("file_url") and src.get("variables")):
                 raise ConfigError(f"model {mid}: a per-file source needs file_url and variables")
@@ -420,7 +459,7 @@ def parse_config(raw: dict) -> Config:
                 id=mid,
                 name=m["name"],
                 adapter=src["adapter"],
-                # A NOMADS hour is posted when every file's .idx is: the first one stands in here.
+                # An hour split across files is posted when every file's .idx is: the first one stands in here.
                 # Per-file sources have none (Model.index_url_for).
                 index_url=files[0][1] + ".idx" if files else src["file_url"] if per_file else src["index_url"],
                 herbie_model=src["herbie_model"] if herbie else None,
@@ -429,6 +468,7 @@ def parse_config(raw: dict) -> Config:
                 source=src["priority"] if herbie else None,
                 max_connections=int(src["max_connections"]) if src.get("max_connections") else None,
                 files=files,
+                messages=messages,
                 requests_per_minute=int(src["requests_per_minute"]) if "requests_per_minute" in src else None,
                 mean_files=mean_files,
                 members=int(src["members"]) if "members" in src else None,
@@ -440,7 +480,7 @@ def parse_config(raw: dict) -> Config:
             )
             models[mid] = model
             fields = _model_fields(mid, m["fields"], catalog, needs_search=src["adapter"] in SEARCH_ADAPTERS,
-                                   files=[k for k, _ in files])
+                                   files=[k for k, _ in files] if src["adapter"] == "nomads" else [])
             if not model.precip_type and "precip" not in m["fields"]:
                 raise ConfigError(f"model {mid}: precip_type is false but the model has no precip field")
             fh = m["forecast_hours"]
@@ -457,9 +497,16 @@ def parse_config(raw: dict) -> Config:
                 nodata = p.get("nodata", False)
                 if not isinstance(nodata, bool):
                     raise ConfigError(f"product {pid}: nodata must be true or false")
+                own = model
+                if "files" in p:
+                    if not noaa_idx or [*p["files"]] != [k for k, _ in files]:
+                        raise ConfigError(f"product {pid}: \"files\" is for noaa_idx models, and names each of the "
+                                          f"source's files, in its order")
+                    own_files = tuple(p["files"].items())
+                    own = replace(model, files=own_files, index_url=own_files[0][1] + ".idx")
                 products[pid] = Product(
                     id=pid,
-                    model=model,
+                    model=own,
                     grid=grids[p["grid"]],
                     cycle_interval_hours=int(m["cycle_interval_hours"]),
                     fhr_min=int(fh["min"]),
@@ -488,6 +535,26 @@ def parse_config(raw: dict) -> Config:
     for product in products.values():
         _validate_product(product)
     return Config(grids=grids, models=models, products=products)
+
+
+def _messages(model_id: str, raw: dict, files: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str, str], ...]:
+    """A noaa_idx source's messages, checked: ``{variable: {"file": kind, "search": regex}}``."""
+    kinds = [k for k, _ in files]
+    out = []
+    for var, spec in raw.items():
+        where = f"model {model_id}: message {var}"
+        if set(spec) != {"file", "search"}:
+            raise ConfigError(f"{where} needs \"file\" and \"search\", nothing else")
+        if spec["file"] not in kinds:
+            raise ConfigError(f"{where}: \"file\" must be one of the source's files {kinds}")
+        try:
+            re.compile(spec["search"].format(f=6, total=run_total(6)))
+        except (KeyError, IndexError, ValueError, re.error) as e:
+            raise ConfigError(f"{where}: bad search template ({e}); it may use {{f}} and {{total}}") from e
+        out.append((var, spec["file"], spec["search"]))
+    if unread := [k for k in kinds if k not in {kind for _, kind, _ in out}]:
+        raise ConfigError(f"model {model_id}: no message is read from files {unread}")
+    return tuple(out)
 
 
 def _model_fields(model_id: str, provided: dict, catalog: dict, needs_search: bool,
@@ -581,6 +648,9 @@ def _validate_product(product: Product) -> None:
         raise ConfigError(f"{pid}: max_connections must be at least 1")
     if product.model.requests_per_minute is not None and product.model.requests_per_minute < 1:
         raise ConfigError(f"{pid}: requests_per_minute must be at least 1")
+    if any(on_nomads(url) for _, url in product.model.files) and product.model.requests_per_minute is None \
+            and product.model.adapter == "noaa_idx":
+        raise ConfigError(f"{pid}: files on NOMADS need requests_per_minute")
     if product.model.mean_files and product.model.mean_files[-1][0] < product.model_max:
         raise ConfigError(f"{pid}: mean_index_urls must cover every step to model_max ({product.model_max})")
     if product.model.members is not None and product.model.members < 1:
