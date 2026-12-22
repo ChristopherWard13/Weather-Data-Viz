@@ -476,5 +476,11 @@ def test_the_cli_runs_the_day(monkeypatch, tmp_path):
                    "last_try": False, "beat": "games/beat", "station": "games/station"}
     assert cli.main(["--data-dir", str(tmp_path), "game", "beat", "--now", "2026-10-28T12:45:00Z", "--last-try"]) == 0
     assert got["last_try"] is True
+    # Before 10:30Z, the day before: the new day's puzzle needs Station ID's, made from the climate reports
+    assert cli.main(["--data-dir", str(tmp_path), "game", "beat", "--now", "2026-10-28T08:11:00Z", "--last-try"]) == 0
+    assert got["newest"] == date(2026, 10, 26)
+    assert cli.main(["--data-dir", str(tmp_path), "game", "beat", "--date", "2026-10-27",
+                     "--now", "2026-10-28T08:11:00Z"]) == 0
+    assert got["newest"] == date(2026, 10, 27)
     monkeypatch.setattr(daily, "run_beat", lambda *a, **k: ([], ["puzzle for 2026-10-29: boom"]))
     assert cli.main(["--data-dir", str(tmp_path), "game", "beat", "--now", "2026-10-28T10:30:00Z"]) == 1

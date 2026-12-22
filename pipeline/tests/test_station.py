@@ -239,6 +239,32 @@ def test_publishing_station_id_waits_for_the_pin_game(monkeypatch, tmp_path):
     assert cli.main(["--data-dir", str(tmp_path)] + STATION_ARGS + ["--publish"]) == 1
 
 
+def test_a_run_before_10_30z_leaves_the_new_day_to_the_first_try(monkeypatch, tmp_path):
+    # GitHub started a backup at 08:11Z on 2026-12-02: the 1st had ended, but 108 of the 328 cities'
+    # reports weren't out, and the run failed. Now it only checks the 30th, which is published.
+    spot_day = {"date": "2026-12-01", "rounds": SPOT_ROUNDS}
+    stores = remotes(monkeypatch, {"games/spot": {"2026-12-01.json": json.dumps(spot_day)},
+                                   "games/station": {"2026-11-30.json": json.dumps({"date": "2026-11-30"})}})
+    made = []
+
+    def make(day, *a, **k):
+        made.append(day)
+        return {"game": "station", "date": day.isoformat(), "number": 1}
+
+    monkeypatch.setattr(daily, "make_station", make)
+    monkeypatch.setattr(daily, "summary", lambda p: "ok")
+    args = ["--data-dir", str(tmp_path), "game", "station", "--publish"]
+    assert cli.main(args + ["--now", "2026-12-02T08:11:00Z"]) == 0
+    assert made == []
+    assert "2026-12-01.json" not in stores["games/station"].objects
+    # The scheduler's first try makes the 1st
+    assert cli.main(args + ["--now", "2026-12-02T10:30:00Z"]) == 0
+    assert made == [date(2026, 12, 1)]
+    # A day asked for by hand is tried whatever the time (too few reports still fails it)
+    assert cli.main(args + ["--date", "2026-12-01", "--replace", "--now", "2026-12-02T08:11:00Z"]) == 0
+    assert made == [date(2026, 12, 1)] * 2
+
+
 def test_station_id_isn_t_made_before_its_first_day(monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "make_station", lambda *a, **k: pytest.fail("made before #1"))
     assert cli.main(["--data-dir", str(tmp_path), "game", "station", "--date", "2026-10-22",
