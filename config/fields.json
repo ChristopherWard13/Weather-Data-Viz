@@ -56,5 +56,9 @@
   "t850": {
     "label": "850 mb temperature",
     "bands": [{ "name": "temp", "units": "C", "dtype": "uint8", "scale": 0.5, "offset": -60 }]
+  },
+  "refc": {
+    "label": "Simulated radar (composite reflectivity)",
+    "bands": [{ "name": "refc", "units": "dBZ", "dtype": "uint8", "scale": 0.5, "offset": 0 }]
   }
 }

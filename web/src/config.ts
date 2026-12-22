@@ -21,7 +21,7 @@ interface ModelJson {
   fields: Record<string, unknown>;
   /** false for models with no precipitation type (AIGFS, AIGEFS, HGEFS). */
   precip_type?: boolean;
-  products: Record<string, { grid: string }>;
+  products: Record<string, { grid: string; regions?: string[] }>;
 }
 
 const modelFiles = import.meta.glob<ModelJson>("../../config/models/*.json", { eager: true, import: "default" });
@@ -50,6 +50,12 @@ export interface ProductConfig {
   group: string;
   /** Display grid id, e.g. "na025". */
   grid: string;
+  /**
+   * The only regions to offer it in, for a model that covers part of its grid
+   * (HRDPS), or null for every region the grid covers. States follow their
+   * region, so they aren't listed.
+   */
+  regions: string[] | null;
   /** The model outputs precipitation type; without it, wet points are type 5 ("unspecified"). */
   precipType: boolean;
   cycleHours: number;
@@ -71,6 +77,7 @@ const products: ProductConfig[] = site.model_bar.flatMap(({ group, products: ids
         model: path.split("/").pop()!.replace(/\.json$/, ""),
         group,
         grid: m.products[id].grid,
+        regions: m.products[id].regions ?? null,
         name: m.name,
         fhr: { ...m.forecast_hours },
         lags: [...m.lags_hours].sort((a, b) => a - b),
@@ -174,6 +181,23 @@ for (const st of statesJson as StateJson[]) {
     hit: "states",
     state: { code: st.id, label: st.label },
   });
+}
+
+/** Refuse a product's `regions` unless each is a region (not a state) that its grid covers. */
+export function checkProductRegions(id: string, p: { grid: string; regions?: string[] }): void {
+  if (!p.regions) return;
+  const bad = p.regions.filter((r) => {
+    const region = regions.find((x) => x.id === r && !x.state);
+    return !region || !gridCovers(p.grid, region.box);
+  });
+  if (!p.regions.length || bad.length) {
+    throw new Error(`product ${id}: regions must be ones ${p.grid} covers, from config/regions.json (not: ${bad.join(", ") || "an empty list"})`);
+  }
+}
+
+// Every configured product, so one that isn't in the model bar yet is checked too
+for (const m of Object.values(modelFiles)) {
+  for (const [id, p] of Object.entries(m.products)) checkProductRegions(id, p);
 }
 
 const views = site.views as Record<string, { trend_limit: number; auto_round: number }>;

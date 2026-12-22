@@ -91,6 +91,22 @@ def test_points_outside_the_source_are_nodata():
     assert np.isnan(w.apply_nearest(np.ones((33, 720)))[tlat > 36]).all()
 
 
+def test_a_curved_edge_isnt_bridged():
+    """A regional model's south edge bows north in lon/lat. The convex hull spans the bow, so
+    points under it used to get values interpolated between the edge's far-apart ends."""
+    lons = np.arange(-115.0, -89.9, 0.1)
+    edge = lambda lon: 36.0 - 4.0 * ((lon + 102.5) / 12.5) ** 2  # noqa: E731 - 36N mid-grid, 32N at the ends
+    lo, up = np.meshgrid(lons, np.arange(0.0, 8.0, 0.1))
+    la = edge(lo) + up
+    w = build_weights(la, lo, TARGET)
+    got = w.apply(smooth(la, lo))
+    tlat, tlon = display_points(TARGET)
+    assert np.isnan(got[tlat < edge(tlon) - 0.05]).all()
+    covered = (tlat > edge(tlon) + 0.05) & (tlat < edge(tlon) + 7.8)
+    assert covered.any() and np.isfinite(got[covered]).all()
+    assert np.isnan(w.apply_nearest(np.ones(la.shape))[tlat < edge(tlon) - 0.05]).all()
+
+
 def test_curvilinear_sources_take_2d_coordinates():
     la, lo = np.meshgrid(SRC_LATS, SRC_LONS_360, indexing="ij")
     a = build_weights(SRC_LATS, SRC_LONS_360, TARGET).apply(source(smooth))

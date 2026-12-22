@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -47,7 +47,13 @@ FILE_ADAPTERS = ("msc_files", "dwd_icon")  # one file per variable and hour
 # What the private archive keeps of each run (see archive.py): "full" is every
 # frame, for sources that keep runs less than a year; "f000" is the analysis
 # hour only, for sources with a long archive of their own.
+# A product may instead list field ids: every frame of those fields and nothing
+# else, for a model whose fields come from sources with different retention.
 ARCHIVE_MODES = ("full", "f000")
+
+# What a model's "products" entry may hold. "regions" is the site's
+# (web/src/config.ts checks it); a misspelled key is refused, not ignored.
+PRODUCT_KEYS = {"grid", "regrid", "archive", "nodata", "regions"}
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")  # field and grid ids
 _PRODUCT_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")  # model and product ids, e.g. nam-conus
@@ -99,6 +105,18 @@ class Band:
     @property
     def itemsize(self) -> int:
         return 1 if self.dtype == "uint8" else 2
+
+    def with_nodata(self) -> Band:
+        """This band with the dtype's top value reserved for missing samples.
+
+        A wrapped band that uses every code (directions, 360/256°) gets one step
+        fewer to free it (360/255°). The catalog's own band is left as it is: this
+        is for products whose source doesn't fill their display grid."""
+        if self.nodata is not None:
+            return self
+        top = DTYPES[self.dtype]
+        full = self.wrap is not None and round(self.wrap / self.scale) > top
+        return replace(self, nodata=top, scale=self.wrap / top if full else self.scale)
 
     def manifest(self) -> dict:
         out = {"name": self.name, "units": self.units, "dtype": self.dtype, "scale": self.scale, "offset": self.offset}
@@ -248,7 +266,8 @@ class Product:
     workers: int
     retries: int
     regrid: bool = False  # the source isn't on the display grid's spacing: regrid.py instead of a crop
-    archive: str = "f000"  # one of ARCHIVE_MODES
+    archive: str | tuple[str, ...] = "f000"  # one of ARCHIVE_MODES, or the only fields to keep, whole
+    nodata: bool = False  # the source doesn't fill the display grid: every band can hold missing samples
 
     @property
     def max_lag(self) -> int:
@@ -432,6 +451,12 @@ def parse_config(raw: dict) -> Config:
                     raise ConfigError(f"product {pid} is defined by both {products[pid].model.id} and {mid}")
                 if p["grid"] not in grids:
                     raise ConfigError(f"product {pid}: unknown grid {p['grid']!r}")
+                if unknown := sorted(set(p) - PRODUCT_KEYS):
+                    raise ConfigError(f"product {pid}: unknown settings {unknown}")
+                archive = p.get("archive", "f000")
+                nodata = p.get("nodata", False)
+                if not isinstance(nodata, bool):
+                    raise ConfigError(f"product {pid}: nodata must be true or false")
                 products[pid] = Product(
                     id=pid,
                     model=model,
@@ -443,12 +468,14 @@ def parse_config(raw: dict) -> Config:
                     model_max=int(fh["model_max"]),
                     lags=tuple(sorted(int(x) for x in m["lags_hours"])),
                     default_lag=int(m["default_lag_hours"]),
-                    fields=fields,
+                    fields=tuple(replace(f, bands=tuple(b.with_nodata() for b in f.bands)) for f in fields)
+                    if nodata else fields,
                     lookback_cycles=int(pipeline["lookback_cycles"]),
                     workers=min(int(pipeline["workers"]), model.max_connections or int(pipeline["workers"])),
                     retries=int(pipeline["retries"]),
                     regrid=bool(p.get("regrid", False)),
-                    archive=p.get("archive", "f000"),
+                    archive=tuple(archive) if isinstance(archive, list) else archive,
+                    nodata=nodata,
                 )
     except KeyError as e:
         raise ConfigError(f"missing config key: {e}") from e
@@ -532,8 +559,16 @@ def _validate_product(product: Product) -> None:
     for kind, ident in (("model", product.model.id), ("product", pid)):
         if not _PRODUCT_ID_RE.match(ident):
             raise ConfigError(f"{kind} id {ident!r} must match {_PRODUCT_ID_RE.pattern}")
-    if product.archive not in ARCHIVE_MODES:
-        raise ConfigError(f"{pid}: archive must be one of {ARCHIVE_MODES}")
+    if isinstance(product.archive, tuple):
+        provided = [spec.id for spec in product.fields]
+        unknown = [f for f in product.archive if f not in provided]
+        if not product.archive or unknown or len(set(product.archive)) != len(product.archive):
+            raise ConfigError(f"{pid}: an archive list names some of the model's fields, once each "
+                              f"(not among them: {unknown})")
+    elif product.archive not in ARCHIVE_MODES:
+        raise ConfigError(f"{pid}: archive must be one of {ARCHIVE_MODES}, or a list of field ids")
+    for f in product.fields:
+        _validate_field(f.id, f.bands)
     if not product.lags:
         raise ConfigError(f"{pid}: lags_hours must not be empty")
     if product.default_lag not in product.lags:

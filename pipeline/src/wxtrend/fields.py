@@ -110,6 +110,13 @@ PTYPE_NONE, PTYPE_RAIN, PTYPE_SNOW, PTYPE_SLEET, PTYPE_FZRA, PTYPE_UNSPECIFIED =
 MEASURABLE_IN = 0.005  # below this the type is "none"
 
 
+def _missing_where(codes: np.ndarray, amount) -> np.ndarray:
+    """Type codes, with NaN where the amount is missing (outside a regional model):
+    otherwise a missing point would be stored as rain or none."""
+    missing = np.isnan(np.asarray(amount, dtype=np.float64))
+    return np.where(missing, np.nan, codes) if missing.any() else codes
+
+
 def classify_ptype(qpf_in, rain, snow, sleet, frzr, measurable: float = MEASURABLE_IN) -> np.ndarray:
     """Dominant precipitation type over the window.
 
@@ -124,7 +131,7 @@ def classify_ptype(qpf_in, rain, snow, sleet, frzr, measurable: float = MEASURAB
     out = codes[np.argmax(stack, axis=0)]
     out = np.where(stack.max(axis=0) > 0, out, PTYPE_RAIN).astype(np.uint8)
     out[np.asarray(qpf_in) < measurable] = PTYPE_NONE
-    return out
+    return _missing_where(out, qpf_in)
 
 
 def snow_share_ptype(qpf_in, liquid, snow, measurable: float = MEASURABLE_IN) -> np.ndarray:
@@ -136,13 +143,14 @@ def snow_share_ptype(qpf_in, liquid, snow, measurable: float = MEASURABLE_IN) ->
     snow = np.asarray(snow, dtype=np.float64)
     out = np.where(snow >= 0.5 * liquid, PTYPE_SNOW, PTYPE_RAIN).astype(np.uint8)
     out[np.asarray(qpf_in) < measurable] = PTYPE_NONE
-    return out
+    return _missing_where(out, qpf_in)
 
 
 def unspecified_ptype(qpf_in, measurable: float = MEASURABLE_IN) -> np.ndarray:
     """Models with no type output (AIGFS, AIGEFS, HGEFS): "unspecified" where
     precipitation is measurable, else none. Never guessed from temperature."""
-    return np.where(np.asarray(qpf_in) >= measurable, PTYPE_UNSPECIFIED, PTYPE_NONE).astype(np.uint8)
+    out = np.where(np.asarray(qpf_in) >= measurable, PTYPE_UNSPECIFIED, PTYPE_NONE).astype(np.uint8)
+    return _missing_where(out, qpf_in)
 
 
 # ECMWF's instantaneous precipitation-type codes (GRIB2 code table 4.201,

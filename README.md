@@ -410,7 +410,9 @@ bucket, and `data/gfs/` locally (served at `/data/gfs/` by the dev server). The 
   65535). Missing samples (NaN) are stored as that value, valid values are clipped to one below it,
   and decoders return NaN for it. A band without `nodata` can't hold missing data: the pipeline
   refuses to encode NaNs into it. Only `vort500` declares it (its edge rows and columns have no
-  centred difference); the original nine fields are byte-for-byte the same as in v2. Adding
+  centred difference), and every band of a product with `"nodata": true`, whose model doesn't fill
+  its display grid. Such a product's directions are stored at 360/255°, to free the top value. The
+  original nine fields are byte-for-byte the same as in v2. Adding
   `nodata` to an existing band would be an encoding change, which needs a new field id.
 - **Compression:** each frame is gzipped on its own. The browser decompresses with
   `DecompressionStream('gzip')`.
@@ -430,6 +432,7 @@ bucket, and `data/gfs/` locally (served at `/data/gfs/` by the dev server). The 
 | `hgt500` | hgt (500 mb geopotential height) | uint16, 1 m |
 | `vort500` | vort (500 mb absolute vorticity) | uint8, 10⁻⁵ s⁻¹, offset −50, nodata 255 |
 | `t850` | temp (850 mb) | uint8, 0.5 °C, offset −60 |
+| `refc` (no model provides it yet) | refc (simulated radar, composite reflectivity) | uint8, 0.5 dBZ; 0 is no echo |
 
 Precipitation type is the dominant type over the same 6 hours as the total, with ties going to the
 more impactful type. GFS's comes from its 6-hour-averaged categorical fields. ECMWF's is snow when
@@ -517,6 +520,7 @@ and the model files into the frontend.
 | | `pipeline` | lookback 8 cycles, 6 worker processes, 3 attempts | |
 | `fields.json` | `<id>` | see the table above | The canonical catalog: label, bands and encodings, the same for every model |
 | `grids.json` | `na025` | 15–70°N, 170–50°W at 0.25° | Display grids. A cropped product's source must have its points on it; others are regridded |
+| | `conus005`, `hi0025` | 22–52°N, 126–66°W at 0.05°; 18.5–22.5°N, 161–154.5°W at 0.025° | For the regional models (mainland and Hawaii); no product uses them yet |
 | `regions.json` | `regions` | North America (`na025`), Mainland US, 8 US regions, Hawaii | Zoom boxes, `parent` (breadcrumb and <kbd>Esc</kbd>), `states` merged into click targets by `npm run basemap`; `"hit": "box"` makes the whole box the target (Hawaii's islands are too small). `npm run basemap` also writes each state's box and label point to `web/src/assets/states.json`: the 48 states (not DC or Hawaii) become zoom targets under their region |
 | `cities.json` | `cities` | 42 tier-1 and 66 tier-2 cities | Map labels: tier 1 at every zoom, tier 2 in views narrower than 25° of longitude |
 | `models/<id>.json` | `credit` | NOAA; ECMWF (CC BY 4.0; modified); Environment and Climate Change Canada; Deutscher Wetterdienst (CC BY 4.0; modified) | Who presentation frames and exports credit. No ", " inside one: exports break the credit line there |
@@ -527,7 +531,9 @@ and the model files into the frontend.
 | | `lags_hours` / `default_lag_hours` | GFS/AIFS 6, 12, 24, 48; ECMWF/GEM/ICON 12, 24, 48 / 48 | Retention = 1 + max lag / interval runs (9, or 5 for the 12-hourly models) |
 | | `fields.<id>` | all thirteen (AIFS: no gust) | The catalog fields this model provides: for Herbie a `search` regex (with `{f}`/`{a}` for buckets); `min_fhr` |
 | | `products.<id>` | `gfs`, `ecmwf`, `gdps`, `icon`, `aifs`, … on `na025`; `"regrid": true` for GEFS, GEM and ICON | A product is the model on one display grid; its id names the manifest |
-| | `products.<id>.archive` | `f000`; `full` for AIGFS, AIGEFS, HGEFS, GEM, ICON | What the private archive keeps of each run: every frame, or the analysis hour |
+| | `products.<id>.archive` | `f000`; `full` for AIGFS, AIGEFS, HGEFS, GEM, ICON | What the private archive keeps of each run: every frame, or the analysis hour. It may also be a list of field ids, to keep only those fields' frames; `wxtrend archive` refuses a list until that's built |
+| | `products.<id>.nodata` | `false` | `true` for a source that doesn't fill its display grid: every band then reserves its top value for missing points. Set it before the product's first run: it changes the encoding, so changing it later needs a new product id |
+| | `products.<id>.regions` | none | The only regions (ids from `regions.json`) to offer the product in, for a model that covers part of its grid. States follow their region. Checked at build; the model bar doesn't use it yet |
 
 ## Rendering notes
 

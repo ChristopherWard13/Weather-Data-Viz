@@ -233,6 +233,13 @@ def test_a_public_bucket_not_yet_converted_is_left_for_the_next_pass(tmp_path, p
     assert result.written == [] and archive.ops == []
 
 
+def test_refuses_a_field_list_until_its_built(product):
+    client = buckets()
+    public, archive = stores(client, product)
+    with pytest.raises(SyncError, match="isn't built"):
+        archive_product(dataclasses.replace(product, archive=("t2m",)), public, archive)
+
+
 def test_refuses_without_a_manifest_or_with_one_bucket(product):
     public, _, client = buckets()
     with pytest.raises(SyncError, match="no gfs manifest"):
