@@ -145,6 +145,12 @@ PROJECTED = {
                  "longitudeOfFirstGridPointInDegrees": 198.474999, "LaDInDegrees": 20.0,
                  "latitudeOfLastGridPointInDegrees": 23.087799, "longitudeOfLastGridPointInDegrees": 206.13099,
                  "DiInMetres": 25000, "DjInMetres": 25455},
+    # No model here uses this one: the pipeline must refuse to rotate from it
+    "rotated_ll": {"Nx": 20, "Ny": 15, "latitudeOfFirstGridPointInDegrees": -12.0,
+                   "longitudeOfFirstGridPointInDegrees": 345.0, "latitudeOfLastGridPointInDegrees": 16.0,
+                   "longitudeOfLastGridPointInDegrees": 23.0, "iDirectionIncrementInDegrees": 2.0,
+                   "jDirectionIncrementInDegrees": 2.0, "latitudeOfSouthernPoleInDegrees": -36.0,
+                   "longitudeOfSouthernPoleInDegrees": 245.0},
 }
 
 

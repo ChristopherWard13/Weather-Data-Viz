@@ -1066,6 +1066,11 @@ def test_winds_on_a_grid_that_cant_be_rotated_are_refused():
             fetch._earth_relative(values, flags, unknown, "t")
 
 
+def test_a_grid_type_with_no_known_angle_is_refused_for_winds():
+    with pytest.raises(ValueError, match="can't rotate"):
+        in_worker(_rotated, True, "rotated_ll")
+
+
 def test_the_files_last_message_is_read_to_its_end():
     url = CFG.product("hrrr").model.file_url_for("sfc", INIT, 6)
     idx, blob = wgrib2_index([("GUST:surface:6 hour fcst:", b"a" * 5), ("TMP:850 mb:6 hour fcst:", b"b" * 7)])
