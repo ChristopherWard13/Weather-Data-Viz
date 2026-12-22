@@ -3,8 +3,9 @@
 // time; the frame is drawn onto one canvas, so a capture or a PNG keeps its
 // titles, color bars and credit.
 import { config, productById, regionById, regionDepth } from "./config";
+import { TOUCH } from "./device";
 import { beginScreen } from "./frames";
-import { Memo } from "./memo";
+import { Memo, memoBytes } from "./memo";
 import { fallbackFor, offersIn, siblingIn } from "./offer";
 import {
   drawFrame, frameSize, layoutFrame, MAP_SCALE, SILHOUETTES, silhouetteById, slotCount,
@@ -191,7 +192,7 @@ export class Presentation {
     this.frames = new Array(n).fill(null);
     this.loaded = false;
     this.maps = this.maps.slice(0, n);
-    this.memos = Array.from({ length: n }, (_, i) => this.memos[i] ?? new Memo(120, 48e6));
+    this.memos = Array.from({ length: n }, (_, i) => this.memos[i] ?? new Memo(120, memoBytes(TOUCH) / 2));
     this.picker.hidden = true;
     this.computeAxis();
     this.valid = this.onAxis(valid);
@@ -608,7 +609,7 @@ export class Presentation {
       writer = await mp4Writer(canvas, MP4_FPS);
       const times = this.loopTimes(loop);
       const maps: (MapView | null)[] = new Array(slots.length).fill(null);
-      const memos = slots.map(() => new Memo(120, 48e6));
+      const memos = slots.map(() => new Memo(120, memoBytes(TOUCH) / 2));
       const ctx = (j: number) => ({ products: this.host.products, zone: zoneOf(d.zone), units: d.units, now: new Date(), memo: memos[j] });
       let out = 0; // output frames written
       let first: (SlotFrame | null)[] = [];

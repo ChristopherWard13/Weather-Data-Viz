@@ -85,6 +85,11 @@ export class MapView {
     if (this.last) this.draw(this.last);
   }
 
+  /** The region's box the map is fit to, or null for the whole grid. */
+  get focusBox(): Box | null {
+    return this.focus;
+  }
+
   get labelsOn(): boolean {
     return this.labels;
   }

@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { gzipSync } from "node:zlib";
 import { FetchQueue } from "../src/fetchqueue";
 import {
-  beginScreen, decodeBands, framePath, FrameCache, FrameUnavailable, gunzipFrame, HEADER_PROBE, headerLength, parseIndex, resetRanges,
+  beginScreen, decodeBands, DESKTOP_LIMITS, FrameCache, frameLimits, framePath, FrameUnavailable, gunzipFrame, HEADER_PROBE, headerLength, parseIndex, resetRanges, TOUCH_LIMITS,
 } from "../src/frames";
 import { checkManifest } from "../src/manifest";
+import { memoBytes } from "../src/memo";
 import type { FieldSpec, Manifest } from "../src/types";
 import { loadFixture } from "./vectors";
 
@@ -195,7 +196,7 @@ function server(held = files(), mode: "ranges" | "whole" | "refuse" = "ranges") 
 }
 
 function cache(s: ReturnType<typeof server>, capacity = 10, m = manifest()) {
-  return new FrameCache(m, BASE, capacity, new FetchQueue(s.fetcher));
+  return new FrameCache(m, BASE, { ...DESKTOP_LIMITS, frames: capacity }, new FetchQueue(s.fetcher));
 }
 
 describe("FrameCache", () => {
@@ -259,7 +260,7 @@ describe("FrameCache", () => {
       }
       return s.fetcher(url, init);
     }) as unknown as typeof fetch;
-    const c = new FrameCache(manifest(), BASE, 10, new FetchQueue(fetcher));
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, new FetchQueue(fetcher));
     await c.get("2026100818", "wspd250", 6); // the blip, then that file whole
     await c.get("2026100818", "precip", 6);
     expect(s.calls).toEqual([WSPD, `${PRECIP} bytes=0-4095`, expect.stringMatching(new RegExp(`^${PRECIP} bytes=`))]);
@@ -272,7 +273,7 @@ describe("FrameCache", () => {
       if (down) throw new TypeError("Failed to fetch");
       return s.fetcher(url, init);
     }) as unknown as typeof fetch;
-    const c = new FrameCache(manifest(), BASE, 10, new FetchQueue(fetcher));
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, new FetchQueue(fetcher));
     await expect(c.get("2026100818", "wspd250", 6)).rejects.toBeInstanceOf(FrameUnavailable);
     down = false;
     await expect(c.get("2026100818", "wspd250", 6)).resolves.toHaveProperty("speed");
@@ -327,7 +328,7 @@ describe("FrameCache", () => {
     // One preload slot, held by a request that never finishes, so the next preload waits
     const q = new FetchQueue(((url: string, init?: RequestInit) =>
       url.endsWith(PRECIP) ? new Promise(() => {}) : s.fetcher(url, init)) as unknown as typeof fetch, 1);
-    const c = new FrameCache(manifest(), BASE, 10, q);
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, q);
     q.focus(0, "wind");
     c.preload("2026100818", "precip", 6);
     c.preload("2026100818", "wspd250", 6);
@@ -340,7 +341,7 @@ describe("FrameCache", () => {
     const s = server();
     const q = new FetchQueue(((url: string, init?: RequestInit) =>
       url.endsWith(PRECIP) ? new Promise(() => {}) : s.fetcher(url, init)) as unknown as typeof fetch, 1);
-    const c = new FrameCache(manifest(), BASE, 10, q);
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, q);
     q.focus(0, "wind");
     c.preload("2026100818", "precip", 6); // holds the one slot
     c.preload("2026100818", "wspd250", 6); // its index waits
@@ -352,7 +353,7 @@ describe("FrameCache", () => {
     const s = server();
     const q = new FetchQueue(((url: string, init?: RequestInit) =>
       url.endsWith(PRECIP) ? new Promise(() => {}) : s.fetcher(url, init)) as unknown as typeof fetch, 1);
-    const c = new FrameCache(manifest(), BASE, 10, q);
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, q);
     q.focus(0, "wind");
     c.preload("2026100818", "precip", 6); // holds the one preload slot
     c.preload("2026100818", "wspd250", 6); // the file's index waits as a preload
@@ -365,7 +366,7 @@ describe("FrameCache", () => {
     const s = server();
     const q = new FetchQueue(((url: string, init?: RequestInit) =>
       url.endsWith(PRECIP) ? new Promise(() => {}) : s.fetcher(url, init)) as unknown as typeof fetch, 1);
-    const c = new FrameCache(manifest(), BASE, 10, q);
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, q);
     q.focus(0, "wind");
     c.preload("2026100818", "precip", 6);
     c.preload("2026100818", "wspd250", 6); // starts the index (waiting)
@@ -381,7 +382,7 @@ describe("FrameCache", () => {
     const s = server();
     const fetcher = vi.fn(async (url: string, init?: RequestInit) =>
       (n++ === 0 ? new Response("", { status: 503 }) : s.fetcher(url, init)));
-    const c = new FrameCache(manifest(), BASE, 10, new FetchQueue(fetcher as unknown as typeof fetch));
+    const c = new FrameCache(manifest(), BASE, { ...DESKTOP_LIMITS, frames: 10 }, new FetchQueue(fetcher as unknown as typeof fetch));
     await expect(c.get("2026100818", "wspd250", 0)).rejects.toThrow("HTTP 503");
     await expect(c.get("2026100818", "wspd250", 0)).resolves.toHaveProperty("speed");
   });
@@ -426,7 +427,7 @@ describe("the cache's memory", () => {
     m.runs[0].hours = { wspd250: Object.keys(hours).map(Number) };
     const s = server({ [`${BASE}runs/${RUN}/${WSPD}`]: packRunFile({ wspd250: hours }) });
     const frame = nx * 2 * 4;
-    return { s, m, frame, make: (frames: number) => new FrameCache(m, BASE, 400, new FetchQueue(s.fetcher), frames * frame) };
+    return { s, m, frame, make: (frames: number, limits = DESKTOP_LIMITS) => new FrameCache(m, BASE, { ...limits, decoded: frames * frame }, new FetchQueue(s.fetcher)) };
   }
   const load = (c: FrameCache, hours: number[], onScreen = true) => Promise.all(hours.map((h) => c.get(RUN, "wspd250", h, true, onScreen)));
   const held = (c: FrameCache) => Array.from({ length: 40 }, (_, i) => i * 3).filter((h) => c.has(RUN, "wspd250", h));
@@ -479,6 +480,31 @@ describe("the cache's memory", () => {
     const [again] = await load(c, [0]);
     expect(again.speed[0]).toBe(1);
     expect(s.calls).toHaveLength(calls);
+  });
+
+  it("doesn't download twice what it's still fetching, however much is asked for at once", async () => {
+    const { make, frame, s } = wide(150_000);
+    const c = make(2);
+    beginScreen();
+    const hours = Array.from({ length: 17 }, (_, i) => i * 3);
+    for (const h of hours) c.preload(RUN, "wspd250", h);
+    await load(c, hours, false); // asked for again while on their way
+    expect(s.calls).toHaveLength(18); // the file's index, then each frame once
+    expect(c.decoded).toBe(2 * frame);
+    expect(held(c)).toEqual(hours);
+  });
+
+  it("keeps less on a touch screen, for models of big frames only", () => {
+    const at = (nx: number, ny: number) => {
+      const m = manifest();
+      m.grid = { ...m.grid, nx, ny };
+      return m;
+    };
+    expect(frameLimits(at(1201, 601), false)).toEqual({ frames: 400, decoded: 256e6, packed: 96e6 });
+    expect(frameLimits(at(1201, 601), true)).toEqual({ frames: 400, decoded: 64e6, packed: 48e6 });
+    expect(frameLimits(at(481, 221), true)).toEqual(DESKTOP_LIMITS); // as before the regionals
+    // Two regionals side by side and the map's own work
+    expect(2 * (TOUCH_LIMITS.decoded + TOUCH_LIMITS.packed) + memoBytes(true)).toBeLessThan(300e6);
   });
 
   it("lets go of a big model's frames once it's off screen", async () => {

@@ -4,8 +4,9 @@ import {
   type ProductConfig, type RegionConfig,
 } from "./config";
 import { loadManifest, productBase } from "./manifest";
-import { beginScreen, FrameCache, frameEvents, FrameUnavailable } from "./frames";
-import { Memo } from "./memo";
+import { TOUCH } from "./device";
+import { beginScreen, FrameCache, frameEvents, frameLimits, FrameUnavailable } from "./frames";
+import { Memo, memoBytes } from "./memo";
 import { fallbackFor, offersIn, reaches, regionWith, sameModel, siblingIn, type Offer } from "./offer";
 import { frameQueue } from "./fetchqueue";
 import { chipRun } from "./freshness";
@@ -86,14 +87,15 @@ class Panel {
     this.map = new MapView(wrap, canvas, grid);
   }
 
-  /** Use another display grid (a new map; the old one's canvases go). */
+  /** Use another display grid: a new map of the same region (the old one's canvases go). */
   setGrid(grid: Manifest["grid"]): void {
     if (grid.id === this.grid.id) return;
     this.map.dispose();
-    const labels = this.map.labelsOn;
+    const { labelsOn, focusBox } = this.map;
     this.grid = grid;
     this.map = new MapView(this.wrap, this.canvas, grid);
-    this.map.setLabels(labels);
+    this.map.setLabels(labelsOn);
+    this.map.setFocus(focusBox);
   }
 }
 
@@ -101,20 +103,20 @@ function productUrl(id: string): string {
   return productBase(import.meta.env.VITE_DATA_BASE, id, document.baseURI);
 }
 
-/** Touch screens: a fast drag preloads twelve steps each way, not the whole run, to spare phone data. */
-const TOUCH = window.matchMedia("(pointer: coarse)").matches;
+/** Steps a fast drag preloads on a touch screen, twelve each way: not the whole run, to spare phone data. */
+const TOUCH_REACH = 24;
 
 async function loadProduct(cfg: ProductConfig): Promise<Product> {
   const manifest = await loadManifest(productUrl(cfg.id));
   if (!manifest.latest || manifest.runs.length === 0) throw new Error("no processed runs yet");
-  return { cfg, manifest, frames: new FrameCache(manifest, productUrl(cfg.id)) };
+  return { cfg, manifest, frames: new FrameCache(manifest, productUrl(cfg.id), frameLimits(manifest, TOUCH)) };
 }
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 class App {
   private prefs = new Map<ViewId, ViewPrefs>();
-  private memo = new Memo();
+  private memo = new Memo(300, memoBytes(TOUCH));
   /** The sidebar's fields: those some configured model outputs. */
   private items = offeredItems();
   /** The model the bar last scrolled to. */
@@ -1538,7 +1540,7 @@ class App {
         };
       }
     }
-    this.layoutPanels(side, bSource);
+    this.layoutPanels(side);
     this.drawScene(this.a);
     if (side) this.drawScene(this.b);
     this.titles(pair, side ? bSource : null, older, bName, covered, acc, !!bPick?.why.startsWith("its frames"));
@@ -1583,7 +1585,7 @@ class App {
   }
 
   /** Show or hide the second map; the first keeps its size class in sync. */
-  private layoutPanels(side: boolean, bSource: Source | null): void {
+  private layoutPanels(side: boolean): void {
     const was = !$("panel-b").hidden;
     $("panel-b").hidden = !side;
     $("title-a").hidden = !side;
@@ -1592,7 +1594,7 @@ class App {
       this.a.map.resize();
       if (side) this.b.map.resize();
     }
-    if (side && bSource) this.b.map.setFocus(this.region.parent ? this.region.box : null);
+    if (side) this.b.map.setFocus(this.region.parent ? this.region.box : null);
   }
 
   /**
@@ -1725,7 +1727,7 @@ class App {
   /**
    * Warm the frames around this one: four steps each way, or after a fast
    * scrub the whole run (as many steps as the cache holds; twelve each way
-   * on a touch screen). Nearest first in
+   * on a touch screen, where big frames past the cache's limit stay as downloads). Nearest first in
    * the queue; touched farthest first, so the nearest stay newest in the cache.
    */
   private preload(cur: Source, curIds: string[], older: Source | null, oldIds: string[], b: Source | null, bIds: string[]): void {
@@ -1733,7 +1735,7 @@ class App {
     const perStep = [...curIds, ...(older ? oldIds : []), ...(b ? bIds : [])];
     const fits = Math.min(cur.product.frames.steps(perStep, 0.6), b ? b.product.frames.steps(bIds, 0.6) : Infinity);
     const whole = this.wholeRun === this.viewKey();
-    const reach = whole ? Math.min(fits, TOUCH ? 24 : Infinity) : 8;
+    const reach = whole ? (TOUCH ? TOUCH_REACH : fits) : 8;
     const steps: number[] = [];
     for (let d = -Math.ceil((cur.fhr - min) / step); cur.fhr + d * step <= max; d++) {
       if (d !== 0 && (whole || Math.abs(d) <= 4)) steps.push(d);

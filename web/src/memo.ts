@@ -23,12 +23,15 @@ export function sizeOf(v: unknown): number {
   return 8;
 }
 
+/** What the site's map keeps of it; each presentation slot keeps half as much. */
+export const memoBytes = (touch: boolean): number => (touch ? 48e6 : 96e6);
+
 /** A least-recently-used map limited by entries and bytes. The newest entry always stays. */
 export class Memo {
   private map = new Map<string, { value: unknown; bytes: number }>();
   private total = 0;
 
-  constructor(private entries = 300, private limit = 96e6) {}
+  constructor(private entries = 300, private limit = memoBytes(false)) {}
 
   get bytes(): number {
     return this.total;
