@@ -1,4 +1,6 @@
-// Build web/src/assets/basemap-50m.topo.json from Natural Earth 50m vectors.
+// Build web/src/assets/basemap-50m.topo.json from Natural Earth 50m vectors, and
+// basemap-hawaii-10m.topo.json, Hawaii's coastline from the 10m ones: at the
+// Hawaii zoom the 50m islands are a handful of straight edges.
 //
 // Run once (npm run basemap); the output is committed so builds need no network.
 // Natural Earth is public domain: https://www.naturalearthdata.com/about/terms-of-use/
@@ -7,13 +9,14 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { topology } from "topojson-server";
-import { presimplify, simplify, quantile } from "topojson-simplify";
-import { merge, quantize } from "topojson-client";
+import { filter, presimplify, simplify, quantile } from "topojson-simplify";
+import { feature, merge, quantize } from "topojson-client";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const grids = JSON.parse(await readFile(join(here, "../../config/grids.json"), "utf8"));
 const { regions } = JSON.parse(await readFile(join(here, "../../config/regions.json"), "utf8"));
 const out = join(here, "../src/assets/basemap-50m.topo.json");
+const hawaiiOut = join(here, "../src/assets/basemap-hawaii-10m.topo.json");
 const statesOut = join(here, "../src/assets/states.json");
 const cacheDir = join(here, ".cache");
 
@@ -25,6 +28,7 @@ const LAYERS = {
   lakes: "ne_50m_lakes.geojson",
 };
 const STATES = "ne_50m_admin_1_states_provinces.geojson";
+const HAWAII_COAST = "ne_10m_coastline.geojson";
 
 // Clip generously beyond the data domain: the conic projection's corners
 // reach outside the lat/lon rectangle.
@@ -151,6 +155,32 @@ function stateAreas(states, stateRegion) {
   return { features: { type: "FeatureCollection", features }, meta };
 }
 
+// Hawaii's region box: the 10m coastline inside it, the 50m one everywhere else.
+const hawaii = regions.find((r) => r.id === "hawaii");
+const inHawaii = ([x, y]) => x >= hawaii.lon[0] && x <= hawaii.lon[1] && y >= hawaii.lat[0] && y <= hawaii.lat[1];
+
+// The islands' 10m coastline in a file of its own: one grid step of the main
+// file is most of a kilometer, too coarse for this zoom. All of its points are
+// kept (about 600), since even these are kilometers apart.
+async function hawaiiCoast() {
+  const fc = await load(HAWAII_COAST);
+  const islands = fc.features.flatMap((f) => lines(f.geometry)).filter((l) => l.every(inHawaii));
+  const coastline = { type: "Feature", properties: {}, geometry: { type: "MultiLineString", coordinates: islands } };
+  console.log(`hawaii: ${islands.length} islands, ${islands.flat().length} points`);
+  return topology({ coastline }, 1e4);
+}
+
+// Take the 50m Hawaiian coastline out. This runs after simplifying, whose
+// threshold depends on every line in the file, so no other shape changes (the
+// games decide which stations are on land from the state polygons).
+function withoutHawaiiCoast(topo) {
+  const { coastline } = topo.objects;
+  const parts = feature(topo, coastline).geometry.coordinates;
+  const arcs = coastline.arcs.filter((_, i) => !parts[i].every(inHawaii));
+  console.log(`coastline: ${coastline.arcs.length - arcs.length} Hawaiian islands left to the 10m file`);
+  return filter({ ...topo, objects: { ...topo.objects, coastline: { ...coastline, arcs } } }); // drops unused arcs
+}
+
 const objects = {};
 for (const [key, file] of Object.entries(LAYERS)) {
   const fc = await load(file);
@@ -167,10 +197,14 @@ objects.statePolys = areas.states.features;
 let topo = topology(objects, 1e5);
 topo = presimplify(topo);
 topo = simplify(topo, quantile(topo, 0.35));
+topo = withoutHawaiiCoast(topo);
 topo = quantize(topo, 2e4);
 const json = JSON.stringify(topo);
 await mkdir(dirname(out), { recursive: true });
 await writeFile(out, json);
 console.log(`wrote ${out} (${(json.length / 1024).toFixed(0)} KB)`);
+const hawaiiJson = JSON.stringify(await hawaiiCoast());
+await writeFile(hawaiiOut, hawaiiJson);
+console.log(`wrote ${hawaiiOut} (${(hawaiiJson.length / 1024).toFixed(1)} KB)`);
 await writeFile(statesOut, `[\n${areas.states.meta.map((m) => `  ${JSON.stringify(m)}`).join(",\n")}\n]\n`);
 console.log(`wrote ${statesOut}`);
