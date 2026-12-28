@@ -248,7 +248,20 @@ def test_archive_keeps_every_frame_only_where_the_source_forgets():
     assert {pid: p.archive for pid, p in cfg.products.items()} == {
         "aifs": "f000", "aigefs": "full", "aigfs": "full", "ecmwf": "f000", "ecmwf-ens": "f000", "gefs": "f000",
         "gfs": "f000", "hgefs": "full", "gdps": "full", "icon": "full",
+        "hrdps": "full",
     }
+
+
+def test_hrdps_product():
+    p = load_config().product("hrdps")
+    assert (p.model.name, p.model.adapter, p.grid.id, p.regrid, p.nodata) == ("HRDPS", "msc_files", "conus005", True, True)
+    assert p.display_hours == p.fetch_hours == list(range(0, 49, 3))
+    assert (p.lags, p.default_lag, p.cycle_interval_hours, p.retained_runs) == ((6, 12, 24), 24, 6, 5)
+    assert "refc" not in {f.id for f in p.fields} and len(p.fields) == 13  # it publishes no reflectivity
+    assert p.field("precip").min_fhr == p.field("snow").min_fhr == 6
+    assert p.model.var_url_for("tp6", utc(2026, 12, 22, 0), 9) == (
+        "https://dd.weather.gc.ca/20261222/WXO-DD/model_hrdps/continental/2.5km/00/009/"
+        "20261222T00Z_MSC_HRDPS_APCP-Accum6h_Sfc_RLatLon0.0225_PT009H.grib2")
 
 
 def test_regional_grids():
@@ -399,7 +412,7 @@ def test_snowfall_encoding_and_where_it_comes_from(product):
     cfg = load_config()
     has = {pid for pid, p in cfg.products.items() if "snow" in [f.id for f in p.fields]}
     # no snow or type output: AIGFS, AIGEFS, HGEFS
-    assert has == {"gfs", "ecmwf", "aifs", "gefs", "ecmwf-ens", "gdps", "icon"}
+    assert has == {"gfs", "ecmwf", "aifs", "gefs", "ecmwf-ens", "gdps", "icon", "hrdps"}
 
 
 def test_gefs_members_are_its_30_perturbed_files():

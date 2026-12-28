@@ -35,7 +35,7 @@ DTYPES = {"uint8": 255, "uint16": 65535}
 #   nomads          NCEP's NOMADS server: one or more GRIB2 files per hour, each
 #                   with a wgrib2 .idx; each field names its file and a search
 #                   regex. Requests are paced to stay inside NOMADS's rate limit
-#   msc_files       MSC's Datamart (GDPS): one GRIB2 file per variable and hour,
+#   msc_files       MSC's Datamart (GDPS, HRDPS): one GRIB2 file per variable and hour,
 #                   no index; the model maps each variable to its file
 #   dwd_icon        DWD's open data (ICON): as msc_files, but each file is on
 #                   ICON's icosahedral grid, whose cell coordinates come from

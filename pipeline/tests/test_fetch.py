@@ -912,6 +912,126 @@ def test_gdps_adapter_reads_whole_files_and_regrids_them(tmp_path):
     assert all(u.startswith("https://dd.weather.gc.ca/20261009/WXO-DD/model_gdps/15km/00/006/") for u in urls)
 
 
+# ------------------------------------------------------------------ HRDPS (MSC, rotated lat/lon)
+
+
+def _hrdps_fetch(tmp: Path, fields: list[str], fhr: int):
+    """fetch_hour on a coarse HRDPS: (bands, requests, ecCodes' own coordinates of its grid)."""
+    import os
+
+    import eccodes
+
+    from .grib import ROTATED, file_message
+
+    os.environ["WXTREND_REGRID_CACHE"] = str(tmp / "regrid")
+    product = CFG.product("hrdps")
+    shape = (ROTATED["Nj"], ROTATED["Ni"])
+
+    def f(param, tol, level, values, **kw):
+        return file_message(param, tol, level, values, step=fhr, rotated={}, **kw)
+
+    def acc(param, values):
+        return f(param, "surface", None, values, stat=1, start_step=fhr - 6)
+
+    h = eccodes.codes_new_from_message(f((0, 0, 0), "heightAboveGround", 2, 280.0))
+    lat, lon = (eccodes.codes_get_array(h, k).reshape(shape) for k in ("latitudes", "longitudes"))
+    eccodes.codes_release(h)
+    lon = (lon + 180) % 360 - 180
+    west = lon < -95
+    by_var = {
+        "t2m": f((0, 0, 0), "heightAboveGround", 2, 280.0),
+        "d2m": f((0, 0, 6), "heightAboveGround", 2, 270.0),
+        # Every other column blows from 10 and 350 degrees: from the north, whatever is averaged
+        "ws10": f((0, 2, 1), "heightAboveGround", 10, 10.0),
+        "wd10": f((0, 2, 0), "heightAboveGround", 10, np.where(np.arange(shape[1]) % 2, 350.0, 10.0)[None, :]),
+        "i10fg": f((0, 2, 22), "heightAboveGround", 10, 15.0),
+        "prmsl": f((0, 3, 1), "meanSea", None, 100000 + 100 * lat),  # linear in true latitude
+        "tp6": acc((0, 1, 8), 25.4),
+        "rain6": acc((0, 1, 65), np.where(west, 5.4, 12.7)),
+        "sf6": acc((0, 1, 66), np.where(west, 20.0, 0.0)),
+        "icep6": acc((0, 1, 68), np.where(west, 0.0, 12.7)),  # a tie with rain
+        "fzra6": acc((0, 1, 67), 0.0),
+        "ws250": f((0, 2, 1), "isobaricInhPa", 250, 50.0),
+        "wd250": f((0, 2, 0), "isobaricInhPa", 250, 270.0),  # from true west everywhere, on a grid that isn't
+        "ws500": f((0, 2, 1), "isobaricInhPa", 500, 20.0),
+        "wd500": f((0, 2, 0), "isobaricInhPa", 500, 270.0),
+        "gh500": f((0, 3, 5), "isobaricInhPa", 500, 5500 + lat),
+        "t850": f((0, 0, 0), "isobaricInhPa", 850, 273.15 + 0.1 * lon),  # linear in true longitude
+    }
+    server = FileServer({product.model.var_url_for(v, INIT, fhr): data for v, data in by_var.items()})
+    fetch._files_session = server
+    return fetch_hour(product, INIT, fhr, fields, tmp), server.requests, (lat, lon)
+
+
+def test_hrdps_adapter_places_a_rotated_grid_and_turns_directions_into_winds(tmp_path):
+    product = CFG.product("hrdps")
+    # F009: an odd 3-hourly step, whose 6-h amounts run from F003
+    out, requests, (slat, slon) = in_worker(_hrdps_fetch, tmp_path, [f.id for f in product.fields], 9)
+    grid = product.grid
+    lat = np.broadcast_to((grid.lat_max - grid.resolution * np.arange(grid.ny))[:, None], (grid.ny, grid.nx))
+    lon = np.broadcast_to((grid.lon_min + grid.resolution * np.arange(grid.nx))[None, :], (grid.ny, grid.nx))
+    have = np.isfinite(out["t2m"]["temp"])
+    assert 0.4 < have.mean() < 0.6 and have[0].all() and not have[lat < 27].any()  # the northern half only
+    for fid, bands in out.items():  # every band is missing at the same points (vorticity also beside them)
+        for v in bands.values():
+            assert np.isnan(v[~have]).all() and (fid == "vort500" or np.isfinite(v[have]).all()), fid
+
+    # Linear in true latitude and longitude: exact after the regrid, so every point is where ecCodes puts it
+    np.testing.assert_allclose(out["mslp"]["mslp"][have], 1000 + lat[have], atol=0.01)
+    np.testing.assert_allclose(out["hgt500"]["hgt"][have], 5500 + lat[have], atol=0.01)
+    np.testing.assert_allclose(out["t850"]["temp"][have], 0.1 * lon[have], atol=1e-3)
+    # Directions are from true north, so the grid's turn (up to 40 degrees here) leaves them alone
+    np.testing.assert_allclose(out["wspd250"]["speed"][have], 50 * 1.94384, atol=1e-3)
+    np.testing.assert_allclose(out["wdir250"]["dir"][have], 270, atol=1e-3)
+    # u and v are averaged, not directions: between 350 and 10 is 0, never 180, and never faster than either
+    d10, s10 = out["wdir10"]["dir"][have], out["wspd10"]["speed"][have]
+    assert (np.minimum(d10, 360 - d10) <= 10.01).all() and (np.minimum(d10, 360 - d10) < 1).any()
+    assert s10.max() <= 10 * 1.94384 + 1e-3 and s10.min() == pytest.approx(10 * 1.94384 * np.cos(np.radians(10)), abs=1e-3)
+    np.testing.assert_allclose(out["gust"]["gust"][have], 15 * 1.94384, atol=1e-3)
+    np.testing.assert_allclose(out["precip"]["qpf"][have], 1.0, atol=1e-3)
+    ptype, sf = out["precip"]["ptype"], out["snow"]["sf"]
+    west, east = have & (lon < -96), have & (lon > -94)
+    assert set(np.unique(ptype[west])) == {2} and set(np.unique(ptype[east])) == {3}
+    np.testing.assert_allclose(sf[west], 20 / 25.4, atol=1e-3)
+    np.testing.assert_allclose(sf[east], 0, atol=1e-6)
+
+    # Each of the 17 files once: the plain model output, never the post-processed WEonG
+    urls = [u for u, _ in requests]
+    assert len(urls) == len(set(urls)) == 17
+    assert all("/model_hrdps/continental/2.5km/00/009/20261009T00Z_MSC_HRDPS_" in u for u in urls)
+
+    # The coordinates themselves, against ecCodes'
+    mine = fetch.unrotate(-12.3, 16.7, 59, 345.18, 402.18, 115, -36.08852, 245.305142)
+    np.testing.assert_allclose(mine[0], slat, atol=2e-5)
+    np.testing.assert_allclose(mine[1], slon, atol=3e-5)
+
+
+def test_unrotate_by_hand():
+    # The south pole of the rotated grid at 30S on the Greenwich meridian: its equator is tilted 60 degrees
+    lat, lon = fetch.unrotate(-90, 90, 3, 0, 90, 2, -30.0, 0.0)
+    # Rows: rotated south pole (30S, 0E), equator, north pole (30N, 180E)
+    assert lat[0].tolist() == [-30, -30] and lon[0].tolist() == [0, 0]
+    assert lat[2].tolist() == [30, 30] and np.abs(lon[2]).tolist() == [180, 180]
+    # On its equator: (0, 0) is 90 degrees north of that pole, at 60N 0E, and (0, 90E) lies on the
+    # axis the tilt turns about, so it doesn't move
+    assert lat[1].tolist() == [60, 0] and lon[1].tolist() == [0, 90]
+
+
+def _read_turned():
+    from .grib import file_message
+
+    data = file_message((0, 0, 0), "heightAboveGround", 2, 280.0, rotated={"angleOfRotationInDegrees": 10})
+    fetch.read_file_message(data, "t2m", INIT, 6)
+
+
+def test_a_grid_turned_about_its_pole_is_refused():
+    with pytest.raises(ValueError, match="turned 10"):
+        in_worker(_read_turned)
+
+
+# ------------------------------------------------------------------ per-file checks
+
+
 def _swap_t2m_for_dew_point(product, objects):
     objects[product.model.var_url_for("t2m", INIT, 6)] = objects[product.model.var_url_for("d2m", INIT, 6)]
 
