@@ -31,26 +31,49 @@ export async function gunzipFrame(buf: ArrayBuffer, expectedBytes: number): Prom
  */
 export function decodeBands(raw: Uint8Array, field: FieldSpec, nx: number, ny: number): Bands {
   const out: Bands = {};
-  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   let pos = 0;
   for (const b of field.bands) {
-    const values = new Float32Array(nx * ny);
-    const wide = b.dtype === "uint16";
-    const mod = wide ? 65536 : 256;
-    const nodata = b.nodata ?? -1; // stored values are never negative
-    for (let j = 0; j < ny; j++) {
-      let acc = 0;
-      for (let i = 0; i < nx; i++) {
-        const k = j * nx + i;
-        const d = wide ? view.getUint16(pos + 2 * k, true) : raw[pos + k];
-        acc = (acc + d) % mod;
-        values[k] = acc === nodata ? NaN : acc * b.scale + b.offset;
-      }
-    }
-    out[b.name] = values;
-    pos += nx * ny * (wide ? 2 : 1);
+    const n = nx * ny, wide = b.dtype === "uint16";
+    out[b.name] = decodeBand(wide ? words(raw, pos, n) : raw.subarray(pos, pos + n), wide ? 0xffff : 0xff, valuesOf(b), nx, ny);
+    pos += n * (wide ? 2 : 1);
   }
   return out;
+}
+
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+/** `n` little-endian uint16s from byte `pos`: in place where the bytes allow, otherwise a copy. */
+function words(raw: Uint8Array, pos: number, n: number): Uint16Array {
+  const at = raw.byteOffset + pos;
+  if (LITTLE_ENDIAN && at % 2 === 0) return new Uint16Array(raw.buffer, at, n);
+  const view = new DataView(raw.buffer, at, 2 * n);
+  return Uint16Array.from({ length: n }, (_, i) => view.getUint16(2 * i, true));
+}
+
+function decodeBand(stored: Uint8Array | Uint16Array, mask: number, value: Float32Array, nx: number, ny: number): Float32Array {
+  const values = new Float32Array(nx * ny);
+  for (let k = 0; k < values.length;) {
+    let acc = 0;
+    for (const end = k + nx; k < end; k++) {
+      acc = (acc + stored[k]) & mask;
+      values[k] = value[acc];
+    }
+  }
+  return values;
+}
+
+const tables = new Map<string, Float32Array>();
+
+/** What each stored value of a band stands for (a band has at most 65,536), kept per scale, offset and nodata. */
+function valuesOf(b: FieldSpec["bands"][number]): Float32Array {
+  const key = `${b.dtype}|${b.scale}|${b.offset}|${b.nodata}`;
+  let t = tables.get(key);
+  if (!t) {
+    t = new Float32Array(b.dtype === "uint16" ? 65536 : 256);
+    for (let v = 0; v < t.length; v++) t[v] = v === b.nodata ? NaN : v * b.scale + b.offset;
+    tables.set(key, t);
+  }
+  return t;
 }
 
 export function framePath(template: string, run: string, field: string, fhr: number): string {
@@ -107,6 +130,68 @@ const RANGE_FAILURES_TO_GIVE_UP = 2;
 let rangeFailures = 0;
 let rangesRefused = false;
 
+/** Decoded frames each model keeps: this many, and no more than this many bytes. */
+export const FRAME_CAPACITY = 400;
+/**
+ * 400 one-band frames of the 0.25° grid take 170 MB, so there the count is
+ * usually the limit; a 0.05° frame takes 2.9 MB a band, so this is about 90.
+ */
+export const FRAME_BYTES = 256e6;
+/** A frame this big decoded also keeps its download, so a loop longer than FRAME_BYTES needs no second one. */
+const KEEP_PACKED_FROM = 1e6;
+/** What one model's cache may hold: decoded frames, how many of them, and the downloads of big ones. */
+export interface FrameLimits {
+  frames: number;
+  decoded: number;
+  packed: number;
+}
+export const DESKTOP_LIMITS: FrameLimits = { frames: FRAME_CAPACITY, decoded: FRAME_BYTES, packed: 96e6 };
+/**
+ * A phone's browser tab has less to give. Downloads are about a tenth of the
+ * decoded size (0.05 to 0.4 MB on the 0.05° grid), so they hold a whole run
+ * (the RRFS's wind trend, the biggest loop, is about 35 MB) and showing one
+ * again costs a few ms of decoding, not a download.
+ */
+export const TOUCH_LIMITS: FrameLimits = { frames: FRAME_CAPACITY, decoded: 64e6, packed: 48e6 };
+
+const bigFrames = (m: Manifest) => Object.keys(m.fields).some((f) => decodedBytes(m, f) >= KEEP_PACKED_FROM);
+
+/** The limits for a model on this device: models of small frames, whose downloads aren't kept, have the same on both. */
+export const frameLimits = (m: Manifest, touch: boolean): FrameLimits => (touch && bigFrames(m) ? TOUCH_LIMITS : DESKTOP_LIMITS);
+
+/** What a model of big frames keeps decoded once it's off screen. */
+const IDLE_BYTES = 32e6;
+
+/** Counts screens drawn: frames asked for since the last `beginScreen` are the ones on it. */
+let screen = 0;
+const caches = new Set<FrameCache>();
+
+/**
+ * A new screen is about to load (one map, both sides of a comparison, or every
+ * presentation slot): what it asks for stays cached until the next, whatever
+ * the limits. Models with big frames that the last two screens didn't use let
+ * most of theirs go.
+ */
+export function beginScreen(): void {
+  screen++;
+  for (const c of caches) c.idle();
+}
+
+/** A frame's size once decoded: 4 bytes a value. */
+export const decodedBytes = (m: Manifest, field: string): number => {
+  const spec = m.fields[field];
+  return spec ? spec.bands.length * m.grid.nx * m.grid.ny * 4 : 0;
+};
+
+interface Entry {
+  bands: Promise<Bands>;
+  bytes: number;
+  /** The last screen that drew it. */
+  screen: number;
+  /** A big frame still downloading: it takes no memory yet, and evicting it would only download it twice. */
+  pending: boolean;
+}
+
 /**
  * Fetches and decodes frames on demand, with an LRU cache and de-duplicated
  * requests. Downloads go through a queue shared with the other models.
@@ -118,7 +203,12 @@ let rangesRefused = false;
  * Schema 3 (a file per frame) is still read, until every product is converted.
  */
 export class FrameCache {
-  private cache = new Map<string, Promise<Bands>>();
+  private cache = new Map<string, Entry>();
+  private bytes = 0;
+  /** Gzip bytes of big frames, kept past their decoded form. */
+  private packed = new Map<string, ArrayBuffer>();
+  private packedBytes = 0;
+  private lastScreen = 0;
   /** Keys whose frame has decoded and is still cached. */
   private ready = new Set<string>();
   /** Run file URL -> its index (pending or read). */
@@ -138,13 +228,65 @@ export class FrameCache {
   constructor(
     private manifest: Manifest,
     private baseUrl: string,
-    private capacity = 400,
+    private limits: FrameLimits = DESKTOP_LIMITS,
     private queue: FetchQueue = frameQueue,
-  ) {}
+  ) {
+    if (bigFrames(manifest)) caches.add(this);
+  }
 
-  /** Is the frame decoded and cached, so drawing it needs no download? */
+  /** Is the frame cached, so drawing it needs no download? */
   has(run: string, field: string, fhr: number): boolean {
-    return this.ready.has(`${run}/${field}/${fhr}`);
+    const key = `${run}/${field}/${fhr}`;
+    return this.ready.has(key) || this.packed.has(key);
+  }
+
+  /** Bytes of decoded frames held (and of small ones being fetched). */
+  get decoded(): number {
+    return this.bytes;
+  }
+
+  /** How many frames of these fields (one of each per step) fit in `share` of the cache. */
+  steps(fields: string[], share: number): number {
+    const bytes = fields.reduce((n, f) => n + decodedBytes(this.manifest, f), 0);
+    return Math.floor(share * Math.min(this.limits.frames / Math.max(1, fields.length), this.limits.decoded / Math.max(1, bytes)));
+  }
+
+  /** Let go of all but IDLE_BYTES if the last two screens drew nothing from here. */
+  idle(): void {
+    if (screen - this.lastScreen > 2) this.trim(IDLE_BYTES);
+  }
+
+  /** Drop the frames used longest ago until the rest fit, keeping any on the current screen. */
+  private trim(maxBytes = this.limits.decoded): void {
+    if (this.cache.size <= this.limits.frames && this.bytes <= maxBytes) return;
+    let gone = false;
+    for (const [key, e] of this.cache) {
+      if (this.cache.size <= this.limits.frames && this.bytes <= maxBytes) break;
+      if (e.screen === screen || e.pending) continue;
+      this.drop(key);
+      // An evicted frame is no longer loaded, unless its download was kept: the scrubber's marks catch up
+      if (this.ready.delete(key) && !this.packed.has(key)) gone = true;
+    }
+    if (gone) frameEvents.dispatchEvent(new Event("frame"));
+  }
+
+  private drop(key: string): void {
+    const e = this.cache.get(key);
+    if (!e) return;
+    this.cache.delete(key);
+    this.bytes -= e.bytes;
+  }
+
+  /** Keep a big frame's download, up to the limit. */
+  private pack(key: string, buf: ArrayBuffer): void {
+    if (this.packed.has(key)) return;
+    this.packed.set(key, buf);
+    this.packedBytes += buf.byteLength;
+    for (const [old, b] of this.packed) {
+      if (this.packedBytes <= this.limits.packed) break;
+      this.packed.delete(old);
+      this.packedBytes -= b.byteLength;
+    }
   }
 
   /** Why a frame can't be loaded, or null if the manifest lists it. */
@@ -169,46 +311,63 @@ export class FrameCache {
   /**
    * A frame's bands. `urgent` (the default): the map is waiting for it, so its
    * download goes ahead of preloads; otherwise it's a preload, ranked by how
-   * near its valid time is to the viewer's.
+   * near its valid time is to the viewer's. `onScreen`: it's drawn on the
+   * current screen, so it stays cached until the next ("Preload loop" is
+   * urgent, but only the frames shown need to stay).
    */
-  get(run: string, field: string, fhr: number, urgent = true): Promise<Bands> {
+  get(run: string, field: string, fhr: number, urgent = true, onScreen = urgent): Promise<Bands> {
     const key = `${run}/${field}/${fhr}`;
+    if (onScreen) this.lastScreen = screen;
     const hit = this.cache.get(key);
     if (hit) {
       this.cache.delete(key);
       this.cache.set(key, hit);
+      if (onScreen) hit.screen = screen;
       if (urgent) this.promote(run, field, fhr);
-      return hit;
+      return hit.bands;
     }
     const reason = this.missingReason(run, field, fhr);
     if (reason) return Promise.reject(new FrameUnavailable(run, field, fhr, reason));
 
     const spec = this.manifest.fields[field];
     const { nx, ny } = this.manifest.grid;
+    const bytes = decodedBytes(this.manifest, field), big = bytes >= KEEP_PACKED_FROM;
     const valid = parseRunId(run).getTime() + fhr * 3600e3;
     // A dropped preload leaves the cache at once, so the next request downloads it afresh
     const forget = () => {
-      if (this.cache.get(key) === p) this.cache.delete(key);
+      if (this.cache.get(key)?.bands === p) this.drop(key);
     };
-    const p: Promise<Bands> = this.download(run, field, fhr, valid, () => urgent || this.promoted.has(key), forget)
-      .then((buf) => gunzipFrame(buf, spec.frame_bytes))
+    const packed = this.packed.get(key);
+    if (packed) {
+      this.packed.delete(key); // to the newest end
+      this.packed.set(key, packed);
+    }
+    const p: Promise<Bands> = (packed ? Promise.resolve(packed) : this.download(run, field, fhr, valid, () => urgent || this.promoted.has(key), forget))
+      .then(async (buf) => {
+        const raw = await gunzipFrame(buf, spec.frame_bytes);
+        if (big) this.pack(key, buf);
+        return raw;
+      })
       .then((raw) => {
         const bands = decodeBands(raw, spec, nx, ny);
-        if (this.cache.get(key) === p) {
+        const entry = this.cache.get(key);
+        if (entry?.bands === p) {
           this.ready.add(key);
+          if (entry.pending) {
+            entry.pending = false;
+            entry.bytes = bytes;
+            this.bytes += bytes;
+            this.trim();
+          }
           frameEvents.dispatchEvent(new Event("frame"));
         }
         return bands;
       });
     p.catch(forget); // let a later request retry
     p.finally(() => this.promoted.delete(key)).catch(() => {});
-    this.cache.set(key, p);
-    while (this.cache.size > this.capacity) {
-      const old = this.cache.keys().next().value!;
-      this.cache.delete(old);
-      // An evicted frame is no longer loaded: the scrubber's marks catch up
-      if (this.ready.delete(old)) frameEvents.dispatchEvent(new Event("frame"));
-    }
+    this.cache.set(key, { bands: p, bytes: big ? 0 : bytes, screen: onScreen ? screen : -1, pending: big });
+    if (!big) this.bytes += bytes;
+    this.trim();
     return p;
   }
 

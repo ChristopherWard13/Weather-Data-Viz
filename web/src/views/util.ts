@@ -43,7 +43,23 @@ export function pointOf(grid: Grid, k: number) {
   return { k, lat: grid.lat0 + Math.floor(k / grid.nx) * grid.dlat, lon: grid.lon0 + (k % grid.nx) * grid.dlon };
 }
 
-export function statRow(label: string, value: string, where: { lat: number; lon: number }, cls?: string): Row {
+/** Shown where a model has no value: off its area (NaN), in a readout or a stat. */
+export const NO_DATA = "no data here";
+
+/** A value formatted, or "—" where there's none. */
+export const given = (v: number | null | undefined, fmt: (v: number) => string): string =>
+  v === null || v === undefined || Number.isNaN(v) ? "—" : fmt(v);
+
+/** Hover rows, or a single "no data here" where none of them has a value. */
+export function readoutRows(rows: Row[]): Row[] {
+  return rows.length && rows.every((r) => r.value === "—" || r.value === "not available" || r.value === "n/a")
+    ? [{ label: "", value: NO_DATA }]
+    : rows;
+}
+
+export function statRow(label: string, value: string, where: { lat: number; lon: number; v?: number }, cls?: string): Row {
+  // No point of the region has a value
+  if (where.v !== undefined && !Number.isFinite(where.v)) return { label, value: NO_DATA };
   return { label, value, cls, sub: fmtLatLon(where.lat, where.lon) };
 }
 
@@ -114,6 +130,7 @@ export function fmtNum(v: number | null | undefined, digits = 0, unit = ""): str
 }
 
 export function compass(deg: number): string {
+  if (Number.isNaN(deg)) return "";
   const pts = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
   return pts[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16];
 }

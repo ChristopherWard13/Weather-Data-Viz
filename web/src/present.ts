@@ -2,7 +2,11 @@
 // slot with a model, field, mode and region. Every slot shows the same valid
 // time; the frame is drawn onto one canvas, so a capture or a PNG keeps its
 // titles, color bars and credit.
-import { config, gridCovers, productById, regionById, regionDepth } from "./config";
+import { config, productById, regionById, regionDepth } from "./config";
+import { TOUCH } from "./device";
+import { beginScreen } from "./frames";
+import { Memo, memoBytes } from "./memo";
+import { fallbackFor, offersIn, siblingIn } from "./offer";
 import {
   drawFrame, frameSize, layoutFrame, MAP_SCALE, SILHOUETTES, silhouetteById, slotCount,
   type FrameLayout, type Silhouette,
@@ -16,7 +20,7 @@ import { hoursFor, planFrame, hoursOf, totalsGap, type Product } from "./sources
 import { latestOf, PERIODS } from "./accum";
 import { parseState, serializeState, type ViewState } from "./state";
 import { addHours, fmtTime, fmtValid, parseRunId, runId, UTC_ZONE, zoneById, type Zone } from "./time";
-import { axisOf, clip, coverage, daysWindow, hoursBetween, snap, type Axis, type Span } from "./timeaxis";
+import { axisOf, clip, coverage, daysWindow, hoursBetween, snap, timesEvery, type Axis, type Span } from "./timeaxis";
 import { defaultOverlays, FIELD_ITEMS, fieldItem, overlayFields, requiredFields, viewById } from "./views";
 import { viewModeOf } from "./sources";
 import { pairFor } from "./alignment";
@@ -97,7 +101,7 @@ export class Presentation {
   private valid = new Date();
   private frames: (SlotFrame | null)[] = [];
   private maps: (MapView | null)[] = [];
-  private memos: Map<string, unknown>[] = [];
+  private memos: Memo[] = [];
   private layout: FrameLayout | null = null;
   private axis!: Axis;
   private loop: "all" | "week" = "all";
@@ -188,7 +192,7 @@ export class Presentation {
     this.frames = new Array(n).fill(null);
     this.loaded = false;
     this.maps = this.maps.slice(0, n);
-    this.memos = Array.from({ length: n }, (_, i) => this.memos[i] ?? new Map());
+    this.memos = Array.from({ length: n }, (_, i) => this.memos[i] ?? new Memo(120, memoBytes(TOUCH) / 2));
     this.picker.hidden = true;
     this.computeAxis();
     this.valid = this.onAxis(valid);
@@ -233,13 +237,16 @@ export class Presentation {
 
   /** Can this product show the field (and a strict shading's, like snowfall) in the region? */
   private usable(id: string, s: Pick<ViewState, "view" | "variable" | "region">): boolean {
-    const p = this.host.products.get(id);
-    return !!p && requiredFields(s.view, s.variable).every((f) => f in p.manifest.fields)
-      && gridCovers(p.cfg.grid, regionById(s.region)!.box);
+    return this.usableModels(s).includes(id);
   }
 
-  private usableModels(s: ViewState): string[] {
-    return config.products.map((p) => p.id).filter((id) => this.usable(id, s));
+  /** The products a slot can show, by the site's own rule: one per model, in model-bar order. */
+  private usableModels(s: Pick<ViewState, "view" | "variable" | "region">): string[] {
+    const lacks = (c: { id: string }) => {
+      const p = this.host.products.get(c.id);
+      return p && requiredFields(s.view, s.variable).every((f) => f in p.manifest.fields) ? null : "missing";
+    };
+    return offersIn(regionById(s.region)!, lacks).flatMap((o) => o.id ?? []);
   }
 
   /**
@@ -280,14 +287,17 @@ export class Presentation {
   private parseSlot(q: string, seed: ViewState): ViewState {
     if (!q) return seed;
     const s = { ...parseState(`?${q}`), valid: null };
-    if (!this.host.products.has(s.product) || !this.usable(s.product, s)) return seed;
+    // A model's product for another region (RRFS over Hawaii) gives way to the one for this
+    const id = siblingIn(s.product, this.usableModels(s));
+    if (!id) return seed;
+    s.product = id;
     if (s.mode === "compare" && !(s.compare && this.host.products.has(s.compare))) s.mode = "fcst";
     // A shading this model can't draw (vorticity on the ECMWF ENS mean) becomes one it can
     const view = viewById(s.view), fields = this.host.products.get(s.product)!.manifest.fields;
     if (view.variables && !view.variables.some((v) => v.id === s.variable && v.field in fields)) {
       s.variable = view.variables.find((v) => v.field in fields)?.id ?? s.variable;
     }
-    return s;
+    return this.withPartner(s);
   }
 
   /**
@@ -373,6 +383,15 @@ export class Presentation {
     return (this.loop === "week" && this.week) || this.axis;
   }
 
+  /** The loop's valid times: the frames of the slots' model with the longest step, so every slot has each one. */
+  private loopTimes(loop = clip(this.axis, this.loopSpan()) ?? this.axis): Date[] {
+    // A difference needs its partner's frames too
+    const shown = this.slots.flatMap((s) => [s.product, ...(s.mode === "compare" && s.compare ? [s.compare] : [])]).map((id) => this.host.products.get(id)!);
+    const paced = shown.reduce((a, b) => (b.cfg.fhr.step > a.cfg.fhr.step ? b : a));
+    const times = timesEvery(loop, paced.cfg.fhr.step, parseRunId(paced.manifest.latest!));
+    return times.length ? times : [loop.start];
+  }
+
   private setValid(t: Date, fromPlay = false): void {
     if (!fromPlay) this.stopPlay();
     this.valid = this.onAxis(t);
@@ -390,8 +409,8 @@ export class Presentation {
     }
     this.playing = true;
     this.syncPlayButton();
-    const loop = this.loopSpan();
-    if (this.valid < loop.start || this.valid >= loop.end) this.setValid(loop.start, true);
+    const times = this.loopTimes();
+    if (this.valid < times[0] || this.valid >= times.at(-1)!) this.setValid(times[0], true);
     void this.runLoop(++this.playGen);
   }
 
@@ -400,13 +419,12 @@ export class Presentation {
       let at = performance.now();
       await this.lastRender;
       while (gen === this.playGen) {
-        const loop = this.loopSpan();
-        const hold = this.valid >= loop.end ? LOOP_HOLD_MS : 0;
+        const hold = this.valid >= this.loopTimes().at(-1)! ? LOOP_HOLD_MS : 0;
         await sleep(at + 1000 / this.host.display().fps + hold - performance.now());
         if (gen !== this.playGen) return;
         at = performance.now();
-        const next = addHours(this.valid, this.axis.step);
-        this.setValid(next > loop.end || this.valid < loop.start ? loop.start : next, true);
+        const times = this.loopTimes();
+        this.setValid((this.valid >= times[0] && times.find((t) => t > this.valid)) || times[0], true);
         await this.lastRender;
       }
     } finally {
@@ -437,6 +455,7 @@ export class Presentation {
     const d = this.host.display();
     const ctxFor = (i: number) => ({ products: this.host.products, zone: zoneOf(d.zone), units: d.units, now: new Date(), memo: this.memos[i] });
     const start = this.sharedStart(this.slots, this.valid);
+    beginScreen(); // every slot's frames stay cached until the next
     // Preloads rank around this time, and a change of slots drops the old slots' waiting ones
     frameQueue.focus(this.valid.getTime(), `present|${JSON.stringify(this.slots)}`);
     const frames = await Promise.all(this.slots.map((s, i) => loadSlot(s, this.valid, ctxFor(i), start).catch(() => null)));
@@ -588,16 +607,16 @@ export class Presentation {
       canvas.width = w;
       canvas.height = h;
       writer = await mp4Writer(canvas, MP4_FPS);
-      const times: Date[] = [];
-      for (let t = loop.start; t <= loop.end; t = addHours(t, axis.step)) times.push(t);
+      const times = this.loopTimes(loop);
       const maps: (MapView | null)[] = new Array(slots.length).fill(null);
-      const memos = slots.map(() => new Map<string, unknown>());
+      const memos = slots.map(() => new Memo(120, memoBytes(TOUCH) / 2));
       const ctx = (j: number) => ({ products: this.host.products, zone: zoneOf(d.zone), units: d.units, now: new Date(), memo: memos[j] });
       let out = 0; // output frames written
       let first: (SlotFrame | null)[] = [];
       for (let i = 0; i < times.length && live(); i++) {
         b.textContent = `MP4 ${i + 1}/${times.length} (stop)`;
         const start = this.sharedStart(slots, times[i]);
+        beginScreen();
         const frames = await Promise.all(slots.map((sl, j) => loadSlot(sl, times[i], ctx(j), start).catch(() => null)));
         if (!live()) break;
         if (!i) first = frames;
@@ -721,16 +740,15 @@ export class Presentation {
 
   /** Where a slot goes when its model can't show its field: a model in the same group, else the first that can. */
   private fallbackModel(s: ViewState): string {
-    const group = productById(s.product)!.group;
-    const ok = this.usableModels(s);
-    return ok.find((m) => productById(m)!.group === group) ?? ok[0] ?? s.product;
+    return fallbackFor(s.product, this.usableModels(s)) ?? s.product;
   }
 
   /** A difference slot keeps a partner that can show its field, picking another if needed (as the site does). */
   private withPartner(s: ViewState): ViewState {
     if (s.mode !== "compare") return s;
     const ok = this.partners(s);
-    if (s.compare && ok.includes(s.compare)) return s;
+    const same = siblingIn(s.compare, ok);
+    if (same) return same === s.compare ? s : { ...s, compare: same };
     return ok.length ? { ...s, compare: ok[0], compareRun: "latest" } : { ...s, mode: "fcst", compare: null };
   }
 
@@ -763,7 +781,8 @@ export class Presentation {
       ...(view.modes.includes("trend") ? [{ value: "trend", label: "Trend (vs an older run)" }] : []),
       ...(models.some((m) => m !== s.product && productById(m)!.grid === p.cfg.grid) ? [{ value: "compare", label: "Difference (minus another model)" }] : []),
     ];
-    const regions = config.regions.map((r) => ({
+    // Only regions some model has this field for (all of them, for a field the globals have)
+    const regions = config.regions.filter((r) => r.id === s.region || this.usableModels({ ...s, region: r.id }).length).map((r) => ({
       value: r.id,
       label: r.state ? r.label : `${"  ".repeat(Math.max(0, regionDepth(r) - 1))}${r.label}`,
       group: r.state ? "States" : "Regions",
@@ -777,10 +796,7 @@ export class Presentation {
         let next: ViewState = { ...s, view: it.view, variable: it.variable || nv.variables?.[0].id || "", overlays: defaultOverlays(nv) };
         if (next.mode === "trend" && !nv.modes.includes("trend")) next.mode = "fcst";
         if (!this.usable(next.product, next)) {
-          const group = productById(next.product)!.group;
-          const ok = this.usableModels(next);
-          const fallback = ok.find((m) => productById(m)!.group === group) ?? ok[0];
-          if (fallback) next = this.withProduct(next, fallback);
+          next = this.withProduct(next, this.fallbackModel(next));
         }
         this.setSlot(i, next);
       }),
@@ -825,7 +841,7 @@ export class Presentation {
     ], s.run ?? "", (v) => this.setSlot(i, { ...s, run: v || null })));
     parts.push(select("Region", regions, s.region, (v) => {
       let next: ViewState = { ...s, region: v };
-      if (!this.usable(next.product, next)) next = this.withProduct(next, this.usableModels(next)[0] ?? next.product);
+      if (!this.usable(next.product, next)) next = this.withProduct(next, this.fallbackModel(next));
       this.setSlot(i, next);
     }));
     parts.push(...this.viewOptions(i, s));
@@ -839,7 +855,7 @@ export class Presentation {
           mode: o.mode === "compare" ? "fcst" : o.mode,
         };
         if (next.mode === "trend" && !view.modes.includes("trend")) next.mode = "fcst";
-        if (!this.usable(next.product, next)) next = this.withProduct(next, this.usableModels(next)[0] ?? next.product);
+        if (!this.usable(next.product, next)) next = this.withProduct(next, this.fallbackModel(next));
         return this.withProduct(next, next.product);
       });
       this.setSlot(i, s);
@@ -918,9 +934,9 @@ export class Presentation {
     for (const sel of [loop, fps, scaleSel]) sel.addEventListener("change", () => sel.blur());
     this.controls.append(
       btn("pc-layout", "Layout", "Choose another layout", () => this.openPicker()),
-      btn("pc-prev", "◀", "Back 6 h (Shift: a day)", () => this.step(-1)),
+      btn("pc-prev", "◀", "Back one step (Shift: a day)", () => this.step(-1)),
       btn("pc-play", "Play", "Play the loop (Space)", () => this.togglePlay()),
-      btn("pc-next", "▶", "Forward 6 h (Shift: a day)", () => this.step(1)),
+      btn("pc-next", "▶", "Forward one step (Shift: a day)", () => this.step(1)),
       scrub,
       el("span", { className: "pc-time", id: "pc-time" }),
       loop,
@@ -974,8 +990,7 @@ export class Presentation {
   /** Every frame the loop needs, for every slot. */
   private loopJobs() {
     const jobs = new Map<string, () => Promise<unknown>>();
-    const loop = clip(this.axis, this.loopSpan()) ?? this.axis;
-    for (let t = loop.start; t <= loop.end; t = addHours(t, this.axis.step)) {
+    for (const t of this.loopTimes()) {
       const start = this.sharedStart(this.slots, t);
       for (const s of this.slots) {
         const p = this.host.products.get(s.product)!;
@@ -989,7 +1004,7 @@ export class Presentation {
           for (const field of ids) {
             for (const fhr of hoursFor(src, field, plan)) {
               if (src.product.frames.missingReason(src.run, field, fhr)) continue;
-              jobs.set(`${src.product.cfg.id}/${src.run}/${field}/${fhr}`, () => src.product.frames.get(src.run, field, fhr));
+              jobs.set(`${src.product.cfg.id}/${src.run}/${field}/${fhr}`, () => src.product.frames.get(src.run, field, fhr, true, false));
             }
           }
         }

@@ -1,5 +1,5 @@
 import { geoGraticule, geoPath, type GeoProjection } from "d3-geo";
-import { buildLookup, domainAspect, fitProjection, nearestGridPoint, type Lookup } from "./projection";
+import { boxBounds, buildLookup, domainAspect, fitProjection, nearestGridPoint, type Lookup } from "./projection";
 import { shadeBinned, shadeFlat, shadePrecip, shadeScalar } from "./raster";
 import { PRECIP_DRY, rgbaOf } from "./palettes";
 import { clipToDomain, drawBasemap, drawDomainOutline, traceRegion } from "./basemap";
@@ -8,7 +8,7 @@ import { drawBarbs } from "./barbs";
 import { drawLabels } from "./labels";
 import type { Layer, Marker, RasterSpec } from "./views/types";
 import type { Grid } from "./types";
-import type { Box } from "./config";
+import { config, type Box } from "./config";
 
 export interface MapScene {
   raster: RasterSpec;
@@ -62,7 +62,8 @@ export class MapView {
 
   constructor(private wrap: HTMLElement | null, private canvas: HTMLCanvasElement, private grid: Grid) {
     this.ctx = canvas.getContext("2d")!;
-    this.aspect = domainAspect(grid);
+    // The whole map's shape whatever the grid, so a change of model never resizes the map
+    this.aspect = domainAspect(boxBounds(config.regions[0].box));
     if (wrap) {
       this.hoverLayer.className = "hover-layer";
       this.hoverLayer.setAttribute("aria-hidden", "true");
@@ -82,6 +83,11 @@ export class MapView {
     if (same || !this.width) return;
     this.refit();
     if (this.last) this.draw(this.last);
+  }
+
+  /** The region's box the map is fit to, or null for the whole grid. */
+  get focusBox(): Box | null {
+    return this.focus;
   }
 
   get labelsOn(): boolean {

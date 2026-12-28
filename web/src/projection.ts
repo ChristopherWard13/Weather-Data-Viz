@@ -36,7 +36,7 @@ export function centralMeridian(focus?: Box | null): number {
 }
 
 /** Width / height of the domain once projected. */
-export function domainAspect(grid: Grid): number {
+export function domainAspect(grid: Bounds): number {
   const p = baseProjection().scale(1).translate([0, 0]);
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const pt of domainOutline(grid, 0.5)) {

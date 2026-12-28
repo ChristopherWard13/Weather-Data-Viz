@@ -95,7 +95,7 @@ describe("URL state", () => {
   });
 
   it("ignores invalid values", () => {
-    const s = parseState("?v=radar&mode=hindcast&var=x&run=abc&lag=36&f=7&iso=100,95,999&ov=bogus,arrows&lim=wild");
+    const s = parseState("?v=no-such-view&mode=hindcast&var=x&run=abc&lag=36&f=7&iso=100,95,999&ov=bogus,arrows&lim=wild");
     expect(s).toEqual({ ...defaultState("jet"), isotachs: [100], overlays: ["arrows"] });
     expect(parseState("?v=precip&var=dewpt").variable).toBe("all");
     expect(parseState("?v=precip&acc=week").period).toBe("6h");

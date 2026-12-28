@@ -3,7 +3,7 @@ import { fmtSigned } from "../colorbar";
 import { buildLut, redBlue, stopsColor, T850_C } from "../palettes";
 import { otherTemp, tempQ, ticksIn } from "../units";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, extreme, fmtNum, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
+import { band, extreme, fmtNum, given, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
 
 const tColor = stopsColor(T850_C);
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.floor((b - a) / s) + 1 }, (_, i) => a + i * s);
@@ -57,17 +57,17 @@ export const t850: ViewDef = {
     if (inp.overlays.has("isotherms")) {
       // Every 5 °C, or every 10 °F
       const levels = q.unit === "°C" ? range(-40, 35, 5) : range(-40, 90, 10).map(q.to);
-      const lines = inp.memo(`iso/${inp.units.temp}/${run}/${f}`, () => contourLines(smoothForContours(t, grid.nx, grid.ny), grid, levels));
+      const lines = inp.memo(`iso/${inp.units.temp}/${run}/${f}`, () => contourLines(smoothForContours(t, grid), grid, levels));
       layers.push({ kind: "contours", lines, style: { color: "rgba(20,20,20,0.65)", width: 1, label: (v) => `${Math.round(q.from(v))}`, labelColor: "#222", labelSpacing: 380 } });
     }
     const old = band(inp.old, "t850", "temp");
     if (inp.mode === "trend" && inp.overlays.has("older") && old) {
       const lines = inp.memo(`zero-old/${inp.pair.olderRun}/${inp.pair.olderFhr}`, () =>
-        contourLines(smoothForContours(old, grid.nx, grid.ny), grid, [0]));
+        contourLines(smoothForContours(old, grid), grid, [0]));
       layers.push({ kind: "contours", lines, style: { ...OLDER_STYLE, label: () => zero } });
     }
     if (inp.overlays.has("zero")) {
-      const lines = inp.memo(`zero/${run}/${f}`, () => contourLines(smoothForContours(t, grid.nx, grid.ny), grid, [0]));
+      const lines = inp.memo(`zero/${run}/${f}`, () => contourLines(smoothForContours(t, grid), grid, [0]));
       layers.push({ kind: "contours", lines, style: { color: ZERO.color, width: ZERO.width, label: () => `${zero}${q.unit.slice(1)}`, labelSpacing: 420 } });
     }
 
@@ -89,7 +89,7 @@ export const t850: ViewDef = {
 
     const tr = trend(inp, "t850", "temp", "t850", redBlue, q);
     const stats = [];
-    const dDeg = (v: number) => `${fmtSigned(v * q.scale, digits)}${q.unit}`;
+    const dDeg = (d: number) => given(d, (v) => `${fmtSigned(v * q.scale, digits)}${q.unit}`);
     if (tr.d) {
       const up = extreme(tr.d, inp, 1), down = extreme(tr.d, inp, -1);
       stats.push(statRow("Most warming", dDeg(up.v), up, "pos"));

@@ -3,7 +3,7 @@ import { fmtSigned } from "../colorbar";
 import { buildLut, DEWPT_F, redBlue, stopsColor, TEMP_F } from "../palettes";
 import { otherTemp, tempQ, ticksIn, type Units } from "../units";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, extreme, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
+import { band, extreme, given, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
 
 const tempColor = stopsColor(TEMP_F);
 const dewColor = stopsColor(DEWPT_F);
@@ -78,17 +78,17 @@ export const temp: ViewDef = {
       // Every 10 °F, or every 5 °C
       const levels = inp.units.temp === "C" ? range(-40, 50, 5).map(q.to) : range(-40, 120, 10);
       const lines = inp.memo(`iso/${inp.units.temp}/${field}/${run}/${f}`, () =>
-        contourLines(smoothForContours(values, grid.nx, grid.ny), grid, levels));
+        contourLines(smoothForContours(values, grid), grid, levels));
       layers.push({ kind: "contours", lines, style: { color: "rgba(20,20,20,0.65)", width: 1, label: (v) => `${Math.round(q.from(v))}`, labelColor: "#222", labelSpacing: 380 } });
     }
     const oldT = band(inp.old, "t2m", "temp");
     if (inp.mode === "trend" && inp.overlays.has("older") && oldT) {
       const lines = inp.memo(`frz-old/${inp.pair.olderRun}/${inp.pair.olderFhr}`, () =>
-        contourLines(smoothForContours(oldT, grid.nx, grid.ny), grid, [32]));
+        contourLines(smoothForContours(oldT, grid), grid, [32]));
       layers.push({ kind: "contours", lines, style: { ...OLDER_STYLE, label: () => frz } });
     }
     if (inp.overlays.has("freeze") && t2m) {
-      const lines = inp.memo(`frz/${run}/${f}`, () => contourLines(smoothForContours(t2m, grid.nx, grid.ny), grid, [32]));
+      const lines = inp.memo(`frz/${run}/${f}`, () => contourLines(smoothForContours(t2m, grid), grid, [32]));
       layers.push({ kind: "contours", lines, style: { color: FREEZE.color, width: FREEZE.width, label: () => `${frz}${q.unit.slice(1)}`, labelSpacing: 420 } });
     }
 
@@ -114,7 +114,7 @@ export const temp: ViewDef = {
     const t = trend(inp, field, name, "t2m", redBlue, q);
     const old = band(inp.old, field, name);
     const stats = [];
-    const dDeg = (v: number) => `${fmtSigned(v * q.scale)}${q.unit}`;
+    const dDeg = (d: number) => given(d, (v) => `${fmtSigned(v * q.scale)}${q.unit}`);
     if (t.d) {
       const up = extreme(t.d, inp, 1), down = extreme(t.d, inp, -1);
       stats.push(statRow("Most warming", dDeg(up.v), up, "pos"));

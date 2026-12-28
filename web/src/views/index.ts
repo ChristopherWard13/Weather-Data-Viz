@@ -4,9 +4,11 @@ import { wind } from "./wind";
 import { precip } from "./precip";
 import { h500 } from "./h500";
 import { t850 } from "./t850";
+import { radar } from "./radar";
+import { config, type ProductConfig } from "../config";
 import type { VariableDef, ViewDef, ViewId } from "./types";
 
-export const VIEWS: ViewDef[] = [jet, temp, wind, precip, h500, t850];
+export const VIEWS: ViewDef[] = [jet, temp, wind, precip, h500, t850, radar];
 export const VIEW_IDS = VIEWS.map((v) => v.id);
 
 export function viewById(id: string): ViewDef {
@@ -80,7 +82,7 @@ export function overlayFields(view: ViewDef, mode: "fcst" | "trend", variable: s
   return view.fields(mode, variable, new Set([overlay])).current.filter((f) => !base.includes(f));
 }
 
-/** The Fields sidebar, in order (number keys 1–8 follow it). */
+/** Every sidebar field, in number-key order: a new one goes last, so the others keep their keys. */
 export const FIELD_ITEMS: FieldItem[] = [
   item("t2m", "temp", "Temperature", "2 m", "Surface", "2 m temperature"),
   item("t2m", "dewpt", "Dew point", "2 m", "Surface", "dew point"),
@@ -90,7 +92,16 @@ export const FIELD_ITEMS: FieldItem[] = [
   item("t850", "", "850 mb", "temperature", "Upper air", "850 mb temperature"),
   { ...item("h500", "", "500 mb", "vorticity, heights", "Upper air", "500 mb heights and vorticity", "500 mb"), diffNoun: "500 mb heights" },
   item("jet", "", "250 mb jet", "wind speed", "Upper air", "250 mb wind"),
+  item("radar", "", "Simulated radar", "composite", "Surface", "simulated radar", "radar"),
 ];
+
+/**
+ * The Fields sidebar: the items some model here outputs, by its config, so
+ * radar appears with the first model that has it (number keys follow this).
+ */
+export function offeredItems(products: Pick<ProductConfig, "fields">[] = config.products): FieldItem[] {
+  return FIELD_ITEMS.filter((it) => products.some((p) => it.fields.every((f) => p.fields.includes(f))));
+}
 
 /**
  * The variable a view shades, when it's strict (snowfall): models without its
@@ -118,5 +129,5 @@ export function missingNoun(view: ViewId, variable: string): { noun: string; sho
 
 /** The sidebar item for a view and variable. */
 export function fieldItem(view: ViewId, variable: string): FieldItem {
-  return FIELD_ITEMS.find((i) => i.view === view && (i.variable === variable || !i.variable)) ?? FIELD_ITEMS[FIELD_ITEMS.length - 1];
+  return FIELD_ITEMS.find((i) => i.view === view && (i.variable === variable || !i.variable)) ?? FIELD_ITEMS.find((i) => i.view === "jet")!;
 }

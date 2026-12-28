@@ -200,7 +200,11 @@ for (const m of Object.values(modelFiles)) {
   for (const [id, p] of Object.entries(m.products)) checkProductRegions(id, p);
 }
 
-const views = site.views as Record<string, { trend_limit: number; auto_round: number }>;
+const views: Record<string, { trend_limit: number; auto_round: number }> = {
+  // Until config/site.json lists it with the first model that outputs radar
+  radar: { trend_limit: 40, auto_round: 10 },
+  ...site.views,
+};
 
 export const config = {
   /** Products in model-bar order; the first is the default. */

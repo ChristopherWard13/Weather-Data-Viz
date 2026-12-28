@@ -3,7 +3,7 @@ import { fmtSigned } from "../colorbar";
 import { buildLut, HGT500_M, redBlue, stopsColor, VORT_1E5 } from "../palettes";
 import { DAM } from "../units";
 import type { Layer, Scene, ViewDef, ViewInputs } from "./types";
-import { band, extreme, fmtNum, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
+import { band, extreme, fmtNum, given, OLDER_STYLE, scaleNote, signClass, statRow, trend } from "./util";
 
 const vortColor = stopsColor(VORT_1E5);
 const hgtColor = stopsColor(HGT500_M);
@@ -12,6 +12,7 @@ const range = (a: number, b: number, s: number) => Array.from({ length: Math.flo
 /** Heights every 6 dam (60 m), labelled in decametres as on standard 500 mb charts. */
 const HEIGHTS = range(4680, 6000, 60);
 const dam = (m: number) => String(Math.round(m / 10));
+const metres = (v: number | undefined) => given(v, (m) => `${m.toFixed(0)} m (${dam(m)} dam)`);
 const HEIGHT_STYLE = { color: "rgba(17,24,39,0.9)", width: 1.2, label: dam, labelColor: "#111827", labelSpacing: 380 };
 
 export const h500: ViewDef = {
@@ -46,7 +47,7 @@ export const h500: ViewDef = {
     return variable === "hgt" ? `${t.model} 500 mb height` : `${t.model} 500 mb height & absolute vorticity`;
   },
 
-  explain(mode, variable) {
+  explain(mode, variable, _units, _period, spacing = 0.25) {
     if (mode === "fcst" && variable === "hgt") {
       return `<p><strong>Shading and contours:</strong> 500 mb height, labelled in decametres every 6 dam (60 m). Troughs are low (purple, blue), ridges high (orange).</p>
          <p class="note">Ensemble means open on heights: averaging smooths their vorticity nearly flat.</p>`;
@@ -57,7 +58,7 @@ export const h500: ViewDef = {
          <p><strong>Contours:</strong> the current run's 500 mb heights every 6 dam (60 m), labelled in decametres.</p>`
       : `<p><strong>Shading:</strong> 500 mb absolute vorticity (10⁻⁵ s⁻¹): the spin of the air plus the Earth's. Maxima mark the shortwaves and troughs that drive storms.</p>
          <p><strong>Contours:</strong> 500 mb heights every 6 dam (60 m), labelled in decametres.</p>
-         <p class="note">Vorticity is computed the same way for every model, from its 500 mb winds on this map's 0.25° grid. The outermost grid points have no value.</p>`;
+         <p class="note">Vorticity is computed the same way for every model, from its 500 mb winds on this map's ${spacing}° grid. The outermost points have no value.</p>`;
   },
 
   scene(inp: ViewInputs): Scene {
@@ -68,11 +69,11 @@ export const h500: ViewDef = {
     const oldH = band(inp.old, "hgt500", "hgt");
     if (inp.mode === "trend" && inp.overlays.has("older") && oldH) {
       const lines = inp.memo(`hgt-old/${inp.pair.olderRun}/${inp.pair.olderFhr}`, () =>
-        contourLines(smoothForContours(oldH, grid.nx, grid.ny), grid, HEIGHTS));
+        contourLines(smoothForContours(oldH, grid), grid, HEIGHTS));
       layers.push({ kind: "contours", lines, style: { ...OLDER_STYLE, label: dam } });
     }
     if (inp.overlays.has("heights") && hgt) {
-      const lines = inp.memo(`hgt/${run}/${f}`, () => contourLines(smoothForContours(hgt, grid.nx, grid.ny), grid, HEIGHTS));
+      const lines = inp.memo(`hgt/${run}/${f}`, () => contourLines(smoothForContours(hgt, grid), grid, HEIGHTS));
       layers.push({ kind: "contours", lines, style: HEIGHT_STYLE });
     }
 
@@ -86,7 +87,7 @@ export const h500: ViewDef = {
         },
         caption: "500 mb height (dam) · contours every 6 dam",
         stats: [statRow("Lowest height", `${dam(lo.v)} dam`, lo), statRow("Highest height", `${dam(hi.v)} dam`, hi)],
-        readout: (k) => [{ label: "Height", value: `${hgt[k].toFixed(0)} m (${dam(hgt[k])} dam)` }],
+        readout: (k) => [{ label: "Height", value: metres(hgt[k]) }],
       };
     }
 
@@ -105,7 +106,7 @@ export const h500: ViewDef = {
         caption: "500 mb absolute vorticity (10⁻⁵ s⁻¹) · heights every 6 dam",
         stats,
         readout: (k) => [
-          { label: "Height", value: hgt ? `${hgt[k].toFixed(0)} m (${dam(hgt[k])} dam)` : "—" },
+          { label: "Height", value: metres(hgt?.[k]) },
           { label: "Abs. vorticity", value: fmtNum(vort[k], 0, " × 10⁻⁵ s⁻¹") },
         ],
       };
@@ -113,7 +114,7 @@ export const h500: ViewDef = {
 
     const t = trend(inp, "hgt500", "hgt", "h500", redBlue, DAM);
     const stats = [];
-    const dDam = (m: number) => `${fmtSigned(m / 10, 1)} dam`;
+    const dDam = (d: number) => given(d, (m) => `${fmtSigned(m / 10, 1)} dam`);
     if (t.d) {
       const up = extreme(t.d, inp, 1), down = extreme(t.d, inp, -1);
       stats.push(statRow("Largest rise", dDam(up.v), up, "pos"));
