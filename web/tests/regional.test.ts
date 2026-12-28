@@ -1,5 +1,4 @@
-// The regional models (Phase 5) on the site, tested against configs like theirs:
-// they aren't in the model bar yet, so nothing here reads them from config/.
+// The regional models (Phase 5) on the site, tested with their own configs.
 import { describe, expect, it } from "vitest";
 import { pairFor } from "../src/alignment";
 import { windowFor, windowHours } from "../src/accum";
@@ -12,29 +11,14 @@ import { axisOf, timesEvery } from "../src/timeaxis";
 import { offeredItems } from "../src/views";
 
 const T = (iso: string) => new Date(`${iso}:00:00Z`);
-const like = (id: string, model: string, name: string, grid: string, max: number, extra: Partial<ProductConfig> = {}): ProductConfig => ({
-  ...productById("gfs")!, id, model, name, grid, group: "Regional", fhr: { min: 0, max, step: 3 },
-  fields: [...productById("gfs")!.fields, "refc"], ...extra,
-});
-const noRadar = productById("gfs")!.fields;
-const HRRR = like("hrrr", "hrrr", "HRRR", "conus005", 48);
-const RRFS = like("rrfs-conus", "rrfs", "RRFS", "conus005", 84);
-const RRFS_HI = like("rrfs-hi", "rrfs", "RRFS", "hi0025", 84);
-const HRDPS = like("hrdps", "hrdps", "HRDPS", "conus005", 48, { regions: ["northwest", "nplains", "midwest", "northeast", "us"], fields: noRadar });
-const ALL = [...config.products, HRRR, RRFS, RRFS_HI, HRDPS];
+const HRRR = productById("hrrr")!;
+const RRFS_HI = productById("rrfs-hi")!;
+const HRDPS = productById("hrdps")!;
+const ALL = config.products;
+const GLOBALS = ALL.filter((p) => p.group !== "Regional");
 const region = (id: string) => regionById(id)!;
 const any = () => null;
 const radar = (p: ProductConfig) => (p.fields.includes("refc") ? null : "no radar output");
-
-/** Run `fn` with the regional models in the model bar. */
-function withRegionals(fn: () => void): void {
-  config.products.push(HRRR, RRFS, RRFS_HI, HRDPS);
-  try {
-    fn();
-  } finally {
-    config.products.splice(-4);
-  }
-}
 
 describe("where a product is offered", () => {
   it("covers every state from the mainland grid, and Hawaii only from its own", () => {
@@ -64,11 +48,11 @@ describe("where a product is offered", () => {
     expect(offersIn(region("hawaii"), down, ALL).find((o) => o.model === "rrfs")!.id).toBe("rrfs-hi");
   });
 
-  it("changes nothing for the live models: each covers every region", () => {
-    for (const r of config.regions) expect(offersIn(r, any).map((o) => o.id)).toEqual(config.products.map((p) => p.id));
+  it("offers the globals in every region", () => {
+    for (const r of config.regions) expect(offersIn(r, any, GLOBALS).map((o) => o.id), r.id).toEqual(GLOBALS.map((p) => p.id));
   });
 
-  it("falls back to the same model first, then its group, then GFS", () => withRegionals(() => {
+  it("falls back to the same model first, then its group, then GFS", () => {
     const usable = (id: string) => offersIn(region(id), any).flatMap((o) => o.id ?? []);
     expect(fallbackFor("rrfs-conus", usable("hawaii"))).toBe("rrfs-hi");
     expect(fallbackFor("rrfs-hi", usable("tx"))).toBe("rrfs-conus");
@@ -80,7 +64,7 @@ describe("where a product is offered", () => {
     expect(siblingIn("hrdps", usable("hawaii"))).toBeNull();
     expect(sameModel("rrfs-conus", "rrfs-hi")).toBe(true);
     expect(sameModel("gfs", "ecmwf")).toBe(false);
-  }));
+  });
 
   it("sends a field no model has here to the region where the most have it", () => {
     expect(offersIn(region("na"), radar, ALL).some((o) => o.id)).toBe(false);
@@ -90,19 +74,18 @@ describe("where a product is offered", () => {
 });
 
 describe("simulated radar's place in the sidebar", () => {
-  it("isn't offered while no model in the bar outputs it", () => {
-    expect(config.products.some((p) => p.fields.includes("refc"))).toBe(false); // on until the regionals launch
-    expect(offeredItems().map((i) => i.id)).not.toContain("radar");
-    expect(offeredItems()).toHaveLength(8);
-    expect(parseState("?v=radar").view).toBe("jet"); // as any unknown view
+  it("isn't offered when no model given outputs it", () => {
+    expect(ALL.filter((p) => p.fields.includes("refc")).map((p) => p.id)).toEqual(["hrrr", "rrfs-conus", "rrfs-hi"]);
+    expect(offeredItems(GLOBALS).map((i) => i.id)).not.toContain("radar");
+    expect(offeredItems(GLOBALS)).toHaveLength(8);
   });
 
-  it("appears with the first that does, under Surface, after the fields that have number keys", () => withRegionals(() => {
+  it("appears with the first that does, under Surface, after the fields that have number keys", () => {
     const items = offeredItems();
     expect(items.at(-1)).toMatchObject({ id: "radar", group: "Surface", fields: ["refc"] });
     expect(items.slice(0, 8)).toEqual(offeredItems([productById("gfs")!]));
     expect(parseState("?m=hrrr&r=us&v=radar")).toMatchObject({ view: "radar", product: "hrrr", mode: "fcst" });
-  }));
+  });
 });
 
 /** A loaded product with runs, and which 6-h amounts each lacks. */

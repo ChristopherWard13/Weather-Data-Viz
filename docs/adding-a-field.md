@@ -109,7 +109,12 @@ are covered by a test.
      - `nomads`: `files`, one GRIB2 URL template per file of an hour
        (`{"sfc": ..., "pres": ...}`; each has an `.idx` beside it), and
        `requests_per_minute` (60, half NOMADS's limit);
-     - `msc_files` (GDPS) and `dwd_icon` (ICON): `file_url`, every file's
+     - `noaa_idx` (HRRR, RRFS): `files`, one URL template per file of an hour,
+       on any host with `.idx` files (RRFS's are on AWS and NOMADS), and
+       `messages`, the file and `.idx` search for each variable. A search may
+       use `{f}` and `{total}` (the run-total window). A product may replace
+       `files` with its own (`rrfs-hi`);
+     - `msc_files` (GDPS, HRDPS) and `dwd_icon` (ICON): `file_url`, every file's
        URL with `{file}` for the variable's own part, and `variables`, that
        part for each `FILE_KEYS` variable the recipes read (a unit test checks
        they match exactly). The first variable must exist at every hour: its
@@ -132,7 +137,7 @@ are covered by a test.
      A product whose source doesn't fill its display grid sets
      `"nodata": true`, and lists `regions` if some would be mostly blank.
    - Add the product to a group in `config/site.json`'s `model_bar` (Global,
-     AI, Ensemble mean, later Regional); order within and across groups is
+     AI, Ensemble mean, Regional); order within and across groups is
      the bar's order. The chip shows the model's `name` and appears for every
      field the model's manifest lists and every region its grid covers.
 2. Recipes in `catalog.py` under the model id.
@@ -427,6 +432,39 @@ GEM's global model, GDPS (`gdps`, checked 2026-10-14 on the 2026-10-13 00Z run):
 - **Licence:** ECCC's Data Servers End-use Licence: credit "Data Source:
   Environment and Climate Change Canada" with a link to the licence, and no
   suggestion of endorsement.
+
+HRDPS (`hrdps`, checked 2026-12-22 on the 2026-12-22 00Z run), on the same adapter:
+
+- **Winds:** `WDIR` is from true north, but `UGRD`/`VGRD` follow the rotated grid. The
+  adapter reads speed and direction and makes u and v from them on the source
+  grid, before regridding: averaging directions across north is wrong.
+- **The grid is rotated lat/lon** and covers only the northern half of the US, so
+  the product sets `nodata` and `regions`.
+- **6-h amounts** (`*-Accum6h`) start at F006, hold mm, and the four types sum to
+  the total. `GUST_AGL-10m` is the instantaneous gust; `GUST-Max` and `GUST-Min`
+  encode no window.
+
+## Regional NOAA models (HRRR, RRFS) gotchas
+
+Checked 2026-12-22 on real files:
+
+- **Winds follow the grid** (Lambert for the mainland), so they're rotated to true
+  north on the source grid, before regridding. A grid with no known angle is refused.
+- **No 6-hour amounts.** `APCP`, `WEASD` and `TSNOWP` come as run totals beside last-hour
+  amounts, in opposite orders in the two models, so a 6-h amount is
+  total(f) − total(f−6). wgrib2 words a whole-day window in days (`0-1 day acc`).
+- **RRFS's snowfall is `TSNOWP`** (liquid equivalent). Its `WEASD` is snow on the ground.
+- **Type flags are instantaneous,** and about half of RRFS's wet points have none at the
+  valid time, so type then falls back to the snow share of the amount.
+- **"No echo" in `REFC`** is −10 in HRRR and −20 in RRFS. It becomes 0 before
+  regridding, or it's averaged into the edges of storms.
+- **RRFS has two hosts:** surface fields on AWS, upper air only on NOMADS, which keeps 2
+  days. After a longer outage, hours NOMADS has dropped lose their surface fields too.
+- **On fine grids,** set smoothing, radii and spacing in degrees, never in cells, and test
+  with missing points. `vort500` is smoothed to 0.15° there. Round source coordinates to
+  1e-5°: the regrid weights' cache is keyed by them, and the last bits differ between machines.
+- **HRRR's extreme cells are its own:** over 18 in of rain in 6 h near the Bahamas matched the
+  sum of its hourly amounts in the raw file.
 
 ## DWD open data (ICON) gotchas
 
