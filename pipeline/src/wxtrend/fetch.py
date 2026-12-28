@@ -1,7 +1,7 @@
 """Fetch every needed GRIB message for one (run, forecast hour), then compute
 each field's bands.
 
-Five source adapters, chosen by the model's ``source.adapter``:
+Six source adapters, chosen by the model's ``source.adapter``:
 
 - ``herbie`` (GFS, GEFS mean): Herbie reads the wgrib2-style ``.idx`` and
   downloads only the messages matching the fields' search regexes, in one pass
@@ -14,6 +14,13 @@ Five source adapters, chosen by the model's ``source.adapter``:
   in two requests: its ``.idx``, then one multi-range GET for every needed
   message (answered as ``multipart/byteranges``). Requests are paced
   (``net.PacedSession``).
+- ``noaa_idx`` (HRRR, RRFS): the same ``.idx``, for files on any host. The
+  model names one message per variable (``source.messages``), so a recipe can
+  read f-3's and f-6's files too, and each message is checked against
+  ``catalog.NOAA_KEYS`` as it's decoded. RRFS reads two hosts for one hour:
+  NOMADS as above, and AWS, which answers a multi-range GET with the whole
+  file, so there each merged range is its own request. Grid-relative winds
+  are rotated to earth-relative here, on the source grid.
 - ``ecmwf_opendata`` (IFS, AIFS, the ECMWF ensemble mean): reads the eccodes
   ``.index`` (JSON lines, one per message, with byte offsets) next to each
   GRIB2 file and downloads the needed messages' byte ranges itself, through a
@@ -51,6 +58,7 @@ import threading
 import warnings
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -59,11 +67,11 @@ import numpy as np
 import requests
 
 from .catalog import (
-    CATEGORICAL_VARS, FILE_KEYS, FILE_WINDOWS, GRIB_KEYS, MEAN_CHECK_FIELDS, MEMBER_PRODUCTS, NEED_KINDS, Need,
-    file_inputs, member_inputs, needs_for, recipes_for,
+    CATEGORICAL_VARS, FILE_KEYS, FILE_WINDOWS, GRIB_KEYS, MEAN_CHECK_FIELDS, MEMBER_PRODUCTS, NEED_KINDS, NOAA_KEYS,
+    SOURCE_FIXES, WIND_PAIRS, Need, file_inputs, member_inputs, needs_for, recipes_for,
 )
-from .config import FILE_ADAPTERS, Product
-from .fields import crop_to_domain, uv_from_speed_direction
+from .config import FILE_ADAPTERS, Product, on_nomads
+from .fields import crop_to_domain, lambert_rotation, rotate_to_earth, uv_from_speed_direction
 from .net import PacedSession, paced_session, retrying_session
 
 log = logging.getLogger(__name__)
@@ -92,6 +100,8 @@ def fetch_hour(product: Product, init: datetime, fhr: int, field_ids: list[str],
         grib, lats, lons = _fetch_herbie(product, init, fhr, field_ids, needs, work_dir)
     elif product.model.adapter == "nomads":
         grib, lats, lons = _fetch_nomads(product, init, fhr, field_ids, needs, work_dir)
+    elif product.model.adapter == "noaa_idx":
+        grib, lats, lons = _fetch_noaa_idx(product, init, fhr, needs)
     elif product.model.adapter in FILE_ADAPTERS:
         grib, lats, lons = _fetch_files(product, init, fhr, needs)
     else:
@@ -325,6 +335,16 @@ def merge_ranges(spans: list[tuple[int, int]], gap: int = MERGE_GAP_BYTES) -> li
     return [(a, b) for a, b in out]
 
 
+def read_range(session, url: str, start: int, end: int, tag: str) -> bytes:
+    """Bytes [start, end) of ``url``, in one GET. Refuses anything else, such as the whole file."""
+    r = session.get(url, headers={"Range": f"bytes={start}-{end - 1}"}, timeout=120)
+    r.raise_for_status()
+    if r.status_code != 206 or len(r.content) != end - start:
+        raise UpstreamMissing(f"{tag}: range {start}-{end - 1} returned HTTP {r.status_code}, "
+                              f"{len(r.content)} bytes")
+    return r.content
+
+
 def download_messages(session, url: str, spans: list[tuple[int, int]], path: Path, tag: str,
                       connections: int) -> None:
     """Write the messages at ``spans`` of ``url`` to ``path``, reading merged byte ranges
@@ -335,13 +355,9 @@ def download_messages(session, url: str, spans: list[tuple[int, int]], path: Pat
 
     def one(start_end: tuple[int, int]) -> None:
         start, end = start_end
-        r = session.get(url, headers={"Range": f"bytes={start}-{end - 1}"}, timeout=120)
-        r.raise_for_status()
-        if r.status_code != 206 or len(r.content) != end - start:
-            raise UpstreamMissing(f"{tag}: range {start}-{end - 1} returned HTTP {r.status_code}, "
-                                  f"{len(r.content)} bytes")
+        data = read_range(session, url, start, end, tag)
         # Keep only the wanted messages: a merged range can span others.
-        chunks = [r.content[off - start:off - start + length]
+        chunks = [data[off - start:off - start + length]
                   for off, length in spans if start <= off and off + length <= end]
         with lock:
             for c in chunks:
@@ -576,6 +592,151 @@ def _fetch_nomads(product: Product, init: datetime, fhr: int, field_ids: list[st
         path.unlink(missing_ok=True)
 
 
+# ------------------------------------------------------------------ HRRR and RRFS (wgrib2 .idx on any host, offsets)
+
+IDX_THREADS = 4  # byte ranges one worker process reads at once from hosts other than NOMADS
+IDX_MERGE_GAP = 250_000  # HRRR's needed messages are spread over the file: joining nearer ones only saves requests
+
+_idx_session: requests.Session | None = None
+
+
+@dataclass(frozen=True)
+class SourceGrid:
+    """A projected grid: every point's coordinates, and how far its north leans from true north."""
+
+    lats: np.ndarray  # (ny, nx), in the order the values run
+    lons: np.ndarray
+    angle: np.ndarray | float | None  # degrees clockwise (fields.lambert_rotation); None if it can't be rotated
+
+
+_source_grids: dict[str, SourceGrid] = {}  # per process: md5 of the GRIB grid section -> grid
+
+
+def _fetch_noaa_idx(product: Product, init: datetime, fhr: int, needs: list[Need]):
+    """Every need's message, from the .idx-indexed files of hour f and of the hours its offsets name."""
+    global _idx_session
+    if any(n.kind != "fc" for n in needs):
+        raise ValueError(f"{product.id}: noaa_idx sources have no ensemble members or means")
+    if _idx_session is None:  # one per worker process
+        _idx_session = retrying_session(IDX_THREADS)
+    groups: dict[tuple[int, str], dict[str, str]] = defaultdict(dict)  # (step, file kind) -> {variable: regex}
+    for n in needs:
+        kind, search = product.model.message_for(n.var, fhr + n.offset)
+        groups[(fhr + n.offset, kind)][n.var] = search
+
+    def order(group: tuple[int, str]):
+        # NOMADS first: it keeps two days, so it's the one that may have dropped the
+        # hour, and then nothing else needs reading. Then step f before the earlier ones.
+        step, kind = group
+        return not on_nomads(product.model.file_url_for(kind, init, step)), -step
+
+    found: dict[str, np.ndarray] = {}
+    grids: set[str] = set()
+    for step, kind in sorted(groups, key=order):
+        tag = f"{product.id} {init:%Y%m%d%H} f{step:03d} {kind}" + (f" (for f{fhr:03d})" if step != fhr else "")
+        url = product.model.file_url_for(kind, init, step)
+        messages = _read_idx_messages(product, url, groups[(step, kind)], tag)
+        with _DECODE_LOCK:
+            decoded = {var: read_noaa_message(data, var, init, step, tag) for var, data in messages.items()}
+        messages.clear()
+        grids |= {grid for _, grid, _ in decoded.values()}
+        if len(grids) > 1:
+            raise UpstreamMissing(f"{tag}: the hour's messages are on more than one grid")
+        values = _earth_relative({v: d[0] for v, d in decoded.items()}, {v: d[2] for v, d in decoded.items()},
+                                 _source_grids[next(iter(grids))], tag)
+        for n in needs:
+            if fhr + n.offset == step and n.var in values:
+                # float32 halves what a worker holds (1.9M points a field) and keeps 7 digits, more than was packed
+                found[n.key] = SOURCE_FIXES.get(n.var, lambda v: v)(values[n.var]).astype(np.float32)
+    grid = _source_grids[grids.pop()]
+    return found, grid.lats, grid.lons
+
+
+def _read_idx_messages(product: Product, url: str, searches: dict[str, str], tag: str) -> dict[str, bytes]:
+    """{variable: its one GRIB message} of the file at ``url``, found in its .idx by ``searches``."""
+    nomads = on_nomads(url)
+    session = _nomads_session(product) if nomads else _idx_session
+    r = session.get(url + ".idx", timeout=60)
+    if r.status_code == 404:
+        raise NotPublished(f"{tag}: no index at {url}.idx")
+    r.raise_for_status()
+    spans: dict[str, tuple[int, int | None]] = {}
+    for var, search in searches.items():
+        lines = select_idx_messages(r.text, search)
+        if len(lines) != 1:  # none, or several (a last-hour amount beside a running total): never guess
+            raise UpstreamMissing(f"{tag}: {len(lines)} messages match {search!r} ({var}), expected one")
+        spans[var] = lines[0]
+    if nomads:
+        return dict(zip(spans, fetch_messages(session, url, list(spans.values()), tag)))
+    if any(length is None for _, length in spans.values()):  # the file's last message runs to its end
+        size = int(session.head(url, timeout=60).headers["Content-Length"])
+        spans = {v: (off, size - off if length is None else length) for v, (off, length) in spans.items()}
+    ranges = merge_ranges(list(spans.values()), IDX_MERGE_GAP)
+    with ThreadPoolExecutor(max_workers=min(IDX_THREADS, len(ranges))) as pool:
+        parts = list(pool.map(lambda ab: (ab[0], read_range(session, url, *ab, tag)), ranges))
+    out = {}
+    for var, (off, length) in spans.items():
+        start, data = next((a, d) for a, d in parts if a <= off < a + len(d))
+        out[var] = data[off - start:off - start + length]
+    return out
+
+
+def read_noaa_message(data: bytes, var: str, init: datetime, step: int, tag: str = "") -> tuple[np.ndarray, str, bool]:
+    """(values, grid key, whether it's a grid-relative wind) of one message, checked against
+    ``catalog.NOAA_KEYS[var]``. Values are (ny, nx) in the order of the grid's points,
+    which ``_source_grids`` then holds under the key. Water amounts are kg m-2, i.e. mm."""
+    import eccodes
+
+    h = eccodes.codes_new_from_message(data)
+    try:
+        _check_message(h, data, var, NOAA_KEYS[var], init, step, tag)
+        get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
+        key = get("md5GridSection")
+        if key not in _source_grids:
+            _source_grids[key] = _projected_grid(h)
+        values = eccodes.codes_get_values(h).astype(np.float64)
+        if get("bitmapPresent"):
+            values[values == get("missingValue")] = np.nan
+        wind = any(var in pair for pair in WIND_PAIRS)
+        return values.reshape(_source_grids[key].lats.shape), key, wind and bool(get("uvRelativeToGrid"))
+    finally:
+        eccodes.codes_release(h)
+
+
+def _projected_grid(h) -> SourceGrid:
+    """The grid of a Lambert (HRRR, mainland RRFS) or Mercator (Hawaii's RRFS) message.
+
+    Coordinates are rounded to 1e-5° (1 m): the regrid cache is keyed by these numbers,
+    and sines can differ in their last bit between machines."""
+    import eccodes
+
+    get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
+    shape = (get("Ny"), get("Nx"))
+    lats, lons = (np.round(eccodes.codes_get_array(h, k), 5).reshape(shape) for k in ("latitudes", "longitudes"))
+    kind, angle = get("gridType"), None
+    if kind == "lambert" and not get("projectionCentreFlag"):  # 0: the north pole is on the projection plane
+        angle = lambert_rotation(lons, get("LoVInDegrees"), get("Latin1InDegrees"), get("Latin2InDegrees"))
+    elif kind == "mercator" and get("orientationOfTheGridInDegrees") == 0:
+        angle = 0.0  # meridians are straight up the grid
+    return SourceGrid(lats, lons, angle)
+
+
+def _earth_relative(values: dict[str, np.ndarray], grid_relative: dict[str, bool], grid: SourceGrid,
+                    tag: str) -> dict[str, np.ndarray]:
+    """``values`` with every grid-relative wind pair rotated to earth-relative."""
+    out = dict(values)
+    for u, v in WIND_PAIRS:
+        flags = {grid_relative[w] for w in (u, v) if w in values}
+        if flags <= {False}:  # neither is here, or they're earth-relative already
+            continue
+        if u not in values or v not in values or len(flags) != 1:
+            raise ValueError(f"{tag}: {u} and {v} must be read together and agree on what they're relative to")
+        if grid.angle is None:
+            raise ValueError(f"{tag}: {u} and {v} are relative to a grid this can't rotate from")
+        out[u], out[v] = rotate_to_earth(values[u], values[v], grid.angle)
+    return out
+
+
 # ------------------------------------------------------------------ per-file sources: MSC Datamart (GDPS, HRDPS), DWD (ICON)
 
 _files_session: requests.Session | None = None
@@ -669,28 +830,10 @@ def read_file_message(data: bytes, var: str, init: datetime, step: int, tag: str
     """
     import eccodes
 
-    params, level_type, level, window = FILE_KEYS[var]
-    step_type, span = FILE_WINDOWS[window]
     h = eccodes.codes_new_from_message(data)
     try:
         get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
-        if get("totalLength") != len(data):
-            raise UpstreamMissing(f"{tag}: expected one GRIB2 message, got {len(data)} bytes for one of {get('totalLength')}")
-        eccodes.codes_set(h, "stepUnits", "h")  # ICON's F000 says "0m"
-        got = (get("discipline"), get("parameterCategory"), get("parameterNumber"))
-        problems = []
-        if got not in params:
-            problems.append(f"parameter {got}, not {' or '.join(map(str, params))}")
-        if get("typeOfLevel") != level_type or (level is not None and float(get("level")) != level):
-            problems.append(f"level {get('typeOfLevel')} {get('level')}, not {level_type} {level}")
-        steps = (eccodes.codes_get(h, "startStep", int), eccodes.codes_get(h, "endStep", int))
-        if get("stepType") != step_type or steps != span(step):
-            problems.append(f"{get('stepType')} over {steps[0]}-{steps[1]} h, not {step_type} over "
-                            f"{span(step)[0]}-{span(step)[1]} h ({window})")
-        if (get("dataDate"), get("dataTime")) != (int(f"{init:%Y%m%d}"), int(f"{init:%H}00")):
-            problems.append(f"from the run {get('dataDate')} {get('dataTime'):04d}, not {init:%Y%m%d %H}00")
-        if problems:
-            raise ValueError(f"{tag}: the file for {var} holds another message: {'; '.join(problems)}")
+        _check_message(h, data, var, FILE_KEYS[var], init, step, tag)
         values = eccodes.codes_get_values(h).astype(np.float64)
         if get("bitmapPresent"):
             values[values == get("missingValue")] = np.nan
@@ -703,6 +846,34 @@ def read_file_message(data: bytes, var: str, init: datetime, step: int, tag: str
         return values.reshape(lats.size, lons.size), ("regular", lats, lons)
     finally:
         eccodes.codes_release(h)
+
+
+def _check_message(h, data: bytes, var: str, key: tuple, init: datetime, step: int, tag: str) -> None:
+    """Refuse a message that isn't ``var`` as ``key`` describes it (catalog.FILE_KEYS, NOAA_KEYS),
+    valid at ``step`` of the run ``init``, or that doesn't fill ``data``."""
+    import eccodes
+
+    params, level_types, level, window = key
+    level_types = (level_types,) if isinstance(level_types, str) else level_types
+    step_type, span = FILE_WINDOWS[window]
+    get = lambda k: eccodes.codes_get(h, k)  # noqa: E731
+    if get("totalLength") != len(data):
+        raise UpstreamMissing(f"{tag}: expected one GRIB2 message, got {len(data)} bytes for one of {get('totalLength')}")
+    eccodes.codes_set(h, "stepUnits", "h")  # ICON's F000 says "0m"
+    got = (get("discipline"), get("parameterCategory"), get("parameterNumber"))
+    problems = []
+    if got not in params:
+        problems.append(f"parameter {got}, not {' or '.join(map(str, params))}")
+    if get("typeOfLevel") not in level_types or (level is not None and float(get("level")) != level):
+        problems.append(f"level {get('typeOfLevel')} {get('level')}, not {' or '.join(level_types)} {level}")
+    steps = (eccodes.codes_get(h, "startStep", int), eccodes.codes_get(h, "endStep", int))
+    if get("stepType") != step_type or steps != span(step):
+        problems.append(f"{get('stepType')} over {steps[0]}-{steps[1]} h, not {step_type} over "
+                        f"{span(step)[0]}-{span(step)[1]} h ({window})")
+    if (get("dataDate"), get("dataTime")) != (int(f"{init:%Y%m%d}"), int(f"{init:%H}00")):
+        problems.append(f"from the run {get('dataDate')} {get('dataTime'):04d}, not {init:%Y%m%d %H}00")
+    if problems:
+        raise ValueError(f"{tag}: the file for {var} holds another message: {'; '.join(problems)}")
 
 
 def _ll_axes(h) -> tuple[np.ndarray, np.ndarray]:

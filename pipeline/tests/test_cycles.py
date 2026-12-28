@@ -6,6 +6,7 @@ from wxtrend.config import load_config
 from wxtrend.cycles import (
     cycle_id,
     cycle_is_complete,
+    exists_fn_for,
     find_latest_complete_cycle,
     listing_exists_fn,
     floor_cycle,
@@ -222,3 +223,32 @@ def test_listings_in_msc_and_dwd_formats(monkeypatch, line):
     folder = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_2M/r/2026-12-06T12%3A00/s"
     assert exists(f"{folder}/{name}")
     assert not exists(f"{folder}/PT001H00M.grib2")
+
+
+def test_rrfs_cycle_needs_both_hosts(monkeypatch):
+    import wxtrend.cycles as cycles
+
+    product = load_config().product("rrfs-conus")
+    init = utc(2026, 12, 21, 0)
+    every = {u for f in product.fetch_hours for u in idx_urls(product, init, f)}
+    assert len(every) == 58  # 29 hours, a file on each host
+
+    def check(posted):
+        listing, heads = FakeListing({u for u in posted if "nomads" in u}), []
+        monkeypatch.setattr(cycles, "paced_session", lambda rpm: listing)
+        monkeypatch.setattr(cycles, "http_exists_fn", lambda: lambda u: heads.append(u) or u in posted)
+        done = cycle_is_complete(product, init, product.fetch_hours, exists_fn_for(product))
+        return done, listing.requests, heads
+
+    done, listings, heads = check(every)
+    assert done and listings == ["https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod/rrfs.20261221/00/"]
+    assert len(heads) == 29 and all("s3.amazonaws.com" in u for u in heads)  # NOMADS: one listing, no HEADs
+    for host in ("nomads", "amazonaws"):  # one hour short on either host
+        late = next(u for u in sorted(every) if host in u and ".f042." in u)
+        assert not check(every - {late})[0]
+
+
+def test_an_older_rrfs_run_nomads_dropped_is_still_there_for_its_surface():
+    # update.skip_unpublished_runs asks for the first file, which is the one AWS keeps
+    model = load_config().product("rrfs-conus").model
+    assert "s3.amazonaws.com" in model.index_url_for(utc(2026, 12, 21, 0), 0)

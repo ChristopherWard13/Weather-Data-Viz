@@ -1,8 +1,11 @@
 import numpy as np
 import pytest
 
-from wxtrend.config import Band
+from wxtrend.catalog import UPPER_AND_SURFACE
+from wxtrend.config import Band, Grid
 from wxtrend.fields import (
+    EARTH_OMEGA,
+    EARTH_RADIUS_M,
     MS_TO_KT,
     PTYPE_UNSPECIFIED,
     classify_ptype,
@@ -11,9 +14,13 @@ from wxtrend.fields import (
     delta_kt,
     direction_from,
     encode_band,
+    flag_ptype,
     kelvin_to_f,
+    lambert_rotation,
     mm_to_in,
     pa_to_hpa,
+    rotate_to_earth,
+    smooth_to_scale,
     speed_kt,
     unspecified_ptype,
     uv_from_speed_direction,
@@ -304,3 +311,103 @@ def test_unspecified_ptype_marks_only_measurable_precipitation():
     out = unspecified_ptype(np.array([0.0, 0.004, 0.005, 1.2]))
     assert out.tolist() == [0, 0, PTYPE_UNSPECIFIED, PTYPE_UNSPECIFIED]
     assert PTYPE_UNSPECIFIED == 5 and out.dtype == np.uint8
+
+
+# ------------------------------------------------------------------ regionals: Lambert winds, smoothing, flag types
+
+
+@pytest.mark.parametrize("lon, angle", [
+    (-97.5, 0.0),  # the central meridian
+    (-75.0, 14.0067),  # sin(38.5 deg) = 0.622515, times 22.5 degrees
+    (-120.0, -14.0067),
+    (285.0, 14.0067),  # -75, as GRIB writes it
+])
+def test_lambert_rotation_on_hrrrs_grid(lon, angle):
+    assert lambert_rotation(lon, 262.5, 38.5, 38.5) == pytest.approx(angle, abs=1e-3)
+
+
+def test_lambert_rotation_with_two_standard_parallels():
+    # Snyder's worked example (Map Projections, 1987): parallels 33 and 45 give n = 0.6304777
+    assert lambert_rotation(-86.0, -96.0, 33.0, 45.0) == pytest.approx(6.304777, abs=1e-5)
+
+
+def test_rotate_to_earth_by_hand():
+    # Grid north leans 14 degrees clockwise, so wind up the grid blows toward 14 degrees: from 194
+    u, v = rotate_to_earth(0.0, 10.0, 14.0)
+    assert (u, v) == (pytest.approx(2.41922, abs=1e-5), pytest.approx(9.70296, abs=1e-5))
+    assert direction_from(u, v) == pytest.approx(194.0)
+    # and wind along the grid's rows, a westerly on the map, is from 284
+    assert direction_from(*rotate_to_earth(10.0, 0.0, 14.0)) == pytest.approx(284.0)
+    assert direction_from(*rotate_to_earth(0.0, 10.0, -14.0)) == pytest.approx(166.0)  # west of the meridian
+
+
+def test_smoothing_leaves_the_global_grid_alone():
+    a = np.random.default_rng(1).normal(size=(9, 11))
+    assert smooth_to_scale(a, 0.25) is a
+    u, v = np.random.default_rng(2).normal(0, 20, (2, NA025.ny, NA025.nx))
+    got = UPPER_AND_SURFACE["vort500"].compute({"u500": u, "v500": v}, NA025)["vort"]
+    np.testing.assert_array_equal(got, absolute_vorticity(u, v, NA025) * 1e5)  # bit for bit
+
+
+@pytest.mark.parametrize("resolution", [0.05, 0.025])
+def test_smoothing_has_the_same_scale_on_every_fine_grid(resolution):
+    # A Gaussian of 0.15 degrees leaves exp(-(2 pi 0.15 / L)^2 / 2) of a wave of length L
+    x = resolution * np.arange(int(12 / resolution))
+    wave = lambda length: np.sin(2 * np.pi * x / length)  # noqa: E731
+    mid = slice(len(x) // 3, 2 * len(x) // 3)
+    for length, left in ((0.8, 0.4995), (4.0, 0.9726), (0.3, 0.0072)):
+        out = smooth_to_scale(np.tile(wave(length), (5, 1)), resolution)
+        assert np.abs(out[2, mid]).max() / np.abs(wave(length)[mid]).max() == pytest.approx(left, abs=0.01)
+        np.testing.assert_allclose(smooth_to_scale(np.tile(wave(length), (5, 1)).T, resolution), out.T)
+
+
+def test_smoothing_keeps_missing_points_and_linear_fields():
+    j, i = np.mgrid[:40, :60].astype(float)
+    field = 3 * i - 2 * j + 7
+    field[:10, :20] = np.nan  # a corner the model doesn't cover
+    field[25, 30] = np.nan
+    before = field.copy()
+    out = smooth_to_scale(field, 0.05)
+    np.testing.assert_allclose(out, before, atol=1e-9)  # NaN exactly where it was, no bias beside it or at the edges
+    np.testing.assert_array_equal(field, before)  # the input isn't written to
+
+
+def test_vorticity_on_a_fine_grid_is_missing_only_beside_missing_winds():
+    grid = Grid("fine", 35.0, 38.0, -100.0, -95.0, 0.05)
+    phi = np.radians(grid.lat_max - 0.05 * np.arange(grid.ny))[:, None]
+    u = np.broadcast_to(20 * np.cos(phi), (grid.ny, grid.nx)).copy()  # solid-body rotation, as above
+    u[20, 30] = np.nan
+    vort = UPPER_AND_SURFACE["vort500"].compute({"u500": u, "v500": np.where(np.isnan(u), np.nan, 0.0)}, grid)["vort"]
+    want = np.zeros(u.shape, bool)
+    want[[0, -1]] = want[:, [0, -1]] = True
+    want[[20, 19, 21, 20, 20], [30, 30, 30, 29, 31]] = True
+    np.testing.assert_array_equal(np.isnan(vort[~want]), False)
+    assert np.isnan(vort[want]).sum() == want.sum() - 1  # the missing point itself has four good neighbours
+    exact = (2 * 20 / EARTH_RADIUS_M + 2 * EARTH_OMEGA) * np.sin(phi) * 1e5
+    np.testing.assert_allclose(vort[~want], np.broadcast_to(exact, u.shape)[~want], atol=0.02)
+
+
+def test_flag_ptype_weights_each_instant_by_its_three_hours():
+    # columns: rain, snow, sleet, freezing rain
+    cases = [
+        # late mm, early mm, flags at f, flags at f-3, 6-h snow (mm) -> code
+        (5, 2, (0, 1, 0, 0), (1, 0, 0, 0), 0, 2),  # 5 mm of snow beats 2 mm of rain
+        (2, 5, (0, 1, 0, 0), (1, 0, 0, 0), 0, 1),  # the other way round
+        (3, 3, (1, 0, 0, 0), (0, 0, 0, 1), 0, 4),  # a tie goes to freezing rain
+        (3, 3, (0, 1, 0, 0), (0, 0, 1, 0), 0, 3),  # and to sleet over snow
+        (4, 3, (1, 1, 0, 0), (1, 0, 0, 0), 0, 1),  # two flags at once: 7 mm of rain, 4 of snow
+        (0, 6, (0, 1, 0, 0), (0, 0, 0, 0), 1, 1),  # the flag at f has no precipitation behind it: unflagged, 1 of 6 mm snow
+        (4, 4, (0, 0, 0, 0), (0, 0, 0, 0), 4, 2),  # never flagged: half of it snow
+        (4, 4, (0, 0, 0, 0), (0, 0, 0, 0), 3.9, 1),
+        (0.05, 0.05, (0, 1, 0, 0), (0, 1, 0, 0), 0.1, 0),  # under 0.005 in
+    ]
+    late, early, now, before, snow, want = (np.array(x, dtype=float) for x in zip(*cases))
+    out = flag_ptype((late + early) / 25.4, late, early, now.T, before.T, late + early, snow)
+    assert out.tolist() == want.tolist()
+
+
+def test_flag_ptype_is_missing_where_the_amount_is():
+    nan = np.array([np.nan, 1.0])
+    flags = [np.array([np.nan, 0.0])] * 4
+    out = flag_ptype(nan, nan, nan, flags, flags, nan, nan)
+    assert np.isnan(out[0]) and out[1] == 2

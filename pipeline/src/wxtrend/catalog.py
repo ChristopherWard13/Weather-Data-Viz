@@ -35,10 +35,12 @@ from .fields import (
     dewpoint_magnus,
     direction_from,
     ecmwf_ptype_override,
+    flag_ptype,
     kelvin_to_c,
     kelvin_to_f,
     mm_to_in,
     pa_to_hpa,
+    smooth_to_scale,
     snow_share_ptype,
     snowfall_from_flag,
     speed_kt,
@@ -158,6 +160,40 @@ FILE_WINDOWS: dict[str, tuple[str, Callable[[int], tuple[int, int]]]] = {
     "last_hour": ("max", lambda f: (f - 1, f)),
 }
 
+# noaa_idx sources (HRRR, RRFS) name one .idx line per variable (the model's
+# source.messages). The message it points at is checked like a per-file
+# source's: (WMO parameters, level types, level, window). One file holds several
+# messages of one parameter (WEASD as snow on the ground, as the last hour's
+# snowfall and as the running total), and the window tells them apart. HRRR and
+# RRFS (NCEP's UPP) number some parameters differently; ecCodes has no name for
+# RRFS's REFC and TSNOWP (checked 2026-12-22).
+_INSTANT = "instant"
+NOAA_KEYS: dict[str, tuple[tuple[tuple[int, int, int], ...], str | tuple[str, ...], float | None, str]] = {
+    **{v: FILE_KEYS[v] for v in ("t2m", "d2m", "u10", "v10", "u250", "v250", "u500", "v500", "gh500", "t850")},
+    "gust": (((0, 2, 22),), "surface", None, _INSTANT),
+    "mslma": (((0, 3, 198),), "meanSea", None, _INSTANT),  # HRRR: MAPS reduction
+    "mslet": (((0, 3, 192),), "meanSea", None, _INSTANT),  # RRFS: membrane reduction, as GFS's
+    "tp": (((0, 1, 8),), "surface", None, "since_t0"),  # APCP
+    # Snowfall, liquid equivalent: HRRR's WEASD run total, RRFS's TSNOWP (WMO "total snow precipitation", kg m-2)
+    "sf": (((0, 1, 13), (0, 1, 50)), "surface", None, "since_t0"),
+    "rain_now": (((0, 1, 33),), "surface", None, _INSTANT),
+    "fzra_now": (((0, 1, 34),), "surface", None, _INSTANT),
+    "icep_now": (((0, 1, 35),), "surface", None, _INSTANT),
+    "snow_now": (((0, 1, 36),), "surface", None, _INSTANT),
+    "refc": (((0, 16, 196), (0, 16, 5)), ("atmosphere", "atmosphereSingleLayer"), None, _INSTANT),
+}
+
+# Wind components: noaa_idx rotates each pair to earth-relative on the source
+# grid, before regridding, where the message says it's grid-relative.
+WIND_PAIRS = (("u10", "v10"), ("u250", "v250"), ("u500", "v500"))
+
+# Done to a noaa_idx variable on the source grid, before regridding. REFC marks
+# "no echo" with a negative number (HRRR -10, RRFS -20): averaging that with a
+# storm's edge would eat into it, by twice as much for RRFS, so it becomes 0.
+SOURCE_FIXES: dict[str, Callable[[np.ndarray], np.ndarray]] = {
+    "refc": lambda v: np.maximum(v, 0),
+}
+
 # Variables made from each member's own messages before averaging: name ->
 # (GRIB_KEYS inputs, function of them). The GEFS mean's snowfall (decision 15)
 # is the mean of each of its 30 members' CSNOW x APCP, since a mean of products
@@ -174,7 +210,9 @@ def member_inputs(var: str) -> tuple[str, ...]:
 
 # Inputs that are codes, not quantities: a regridded product takes the nearest
 # source point's value, never a weighted mean (regrid.py).
-CATEGORICAL_VARS = frozenset({"ptype"})
+# The "_now" flags are HRRR's and RRFS's instantaneous 0/1; GFS's and GEFS's
+# crain... are 6-h averages (fractions), which are quantities.
+CATEGORICAL_VARS = frozenset({"ptype", "rain_now", "snow_now", "icep_now", "fzra_now"})
 
 Arrays = dict[str, np.ndarray]
 
@@ -225,8 +263,10 @@ def recipe(needs: tuple[str | Need, ...], compute: Callable[[Arrays, Grid], Arra
 # ------------------------------------------------------------------ shared
 
 def _vort500(g: Arrays, grid: Grid) -> Arrays:
-    # From earth-relative u/v on the display grid, the same way for every model.
-    return {"vort": absolute_vorticity(g["u500"], g["v500"], grid) * 1e5}
+    # From earth-relative u/v on the display grid, the same way for every model,
+    # smoothed first where the grid is fine enough to show single storms.
+    u, v = (smooth_to_scale(g[w], grid.resolution) for w in ("u500", "v500"))
+    return {"vort": absolute_vorticity(u, v, grid) * 1e5}
 
 
 UPPER_AND_SURFACE: dict[str, Recipe] = {
@@ -415,6 +455,51 @@ ICON: dict[str, Recipe] = {
     "snow": recipe(_ICON_SNOW, lambda g, _: {"sf": mm_to_in(_icon_snow_mm(g))}),
 }
 
+# ------------------------------------------------------------------ HRRR and RRFS (3 km, hourly output, shown 3-hourly)
+
+
+def _after_first_window(fhr: int) -> bool:
+    # Totals start at T0, so at F006 the total is the 6-h amount. RRFS has no
+    # totals at F000 and HRRR's are zeros.
+    return fhr > 6
+
+
+_FLAGS = ("rain_now", "snow_now", "icep_now", "fzra_now")
+_TP6 = (Need("tp"), Need("tp", -6, when=_after_first_window))
+_SF6 = (Need("sf"), Need("sf", -6, when=_after_first_window))
+
+
+def _since(g: Arrays, var: str, start: int, end: int = 0) -> np.ndarray:
+    """The amount of ``var`` between two offsets, from running totals; one not read is T0's zero."""
+    key = lambda o: var if o == 0 else f"{var}@{o}"  # noqa: E731
+    return accumulation_delta(g[key(end)], g.get(key(start), 0.0))
+
+
+def _flag_precip(g: Arrays, _grid: Grid) -> Arrays:
+    # Checked 2026-12-22 (00Z, F006 and F024): 10-12 % of HRRR's wet points, and
+    # 49-55 % of RRFS's, have no flag at either hour. Between a sixth and a half of
+    # those are snow by the model's own total, so that decides them, not "rain".
+    liquid = _since(g, "tp", -6)
+    qpf = mm_to_in(liquid)
+    ptype = flag_ptype(qpf, _since(g, "tp", -3), _since(g, "tp", -6, -3),
+                       [g[v] for v in _FLAGS], [g[f"{v}@-3"] for v in _FLAGS], liquid, _since(g, "sf", -6))
+    return {"qpf": qpf, "ptype": ptype}
+
+
+def _regional(mslp: str) -> dict[str, Recipe]:
+    return {
+        **UPPER_AND_SURFACE,
+        "gust": GFS["gust"],
+        "mslp": recipe((mslp,), lambda g, _: {"mslp": pa_to_hpa(g[mslp])}),
+        "precip": recipe(_TP6 + _SF6 + (Need("tp", -3), *(Need(v, o) for o in (0, -3) for v in _FLAGS)), _flag_precip),
+        "snow": recipe(_SF6, lambda g, _: {"sf": mm_to_in(_since(g, "sf", -6))}),
+        "refc": recipe(("refc",), lambda g, _: {"refc": np.asarray(g["refc"], dtype=np.float64)}),
+    }
+
+
+HRRR = _regional("mslma")
+RRFS = _regional("mslet")
+
 # ------------------------------------------------------------------ ECMWF ensemble mean (decision 14)
 
 def _members(*names: str, offset: int = 0) -> tuple[Need, ...]:
@@ -471,7 +556,7 @@ RECIPES: dict[str, dict[str, Recipe]] = {
     "aigfs": NOAA_AI, "gefs": GEFS, "aigefs": NOAA_AI, "hgefs": NOAA_AI,
     "ecmwf-ens": ECMWF_ENS,
     "gdps": GDPS, "icon": ICON,
-    "hrdps": HRDPS,
+    "hrdps": HRDPS, "hrrr": HRRR, "rrfs": RRFS,
 }
 
 

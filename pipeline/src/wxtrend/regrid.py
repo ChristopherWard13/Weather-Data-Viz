@@ -3,7 +3,7 @@
 Products whose source is already on the display grid's spacing (0.25° for
 ``na025``) are cropped by ``fields.crop_to_domain``; everything else comes
 through here: GEFS's 0.5° and GDPS's 0.15° lat/lon grids, ICON's icosahedral
-cells, HRDPS's rotated lat/lon and the other regionals' Lambert grids.
+cells, HRDPS's rotated lat/lon, HRRR's and RRFS's Lambert grids and Hawaii's Mercator.
 
 - **Source points** come in three forms: a regular grid's 1-D latitude and
   longitude axes; 2-D arrays of every point's latitude and longitude

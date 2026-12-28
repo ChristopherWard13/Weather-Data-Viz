@@ -8,8 +8,11 @@ from datetime import datetime, timezone
 import pytest
 from botocore.exceptions import ClientError
 
-from wxtrend.archive import ARCHIVE_ENV, SHARED_KEYS, archive_product, read_run, run_key, stores_from_env, wanted
+from wxtrend.archive import (
+    ARCHIVE_ENV, SHARED_KEYS, archive_product, mode_label, read_run, run_key, stores_from_env, wanted,
+)
 from wxtrend.cli import main
+from wxtrend.config import load_config
 from wxtrend.store import FRAME_CACHE_CONTROL, R2Store, SyncError, unpack_frames
 
 from .fake_s3 import FakeS3
@@ -238,7 +241,7 @@ def test_a_public_bucket_not_yet_converted_is_left_for_the_next_pass(tmp_path, p
     assert result.written == [] and archive.ops == []
 
 
-UPPER = ("wspd250", "hgt500", "precip")  # as RRFS's list will be: some of a model's fields
+UPPER = ("wspd250", "hgt500", "precip")  # some of a model's fields, as RRFS's list is
 
 
 @pytest.fixture
@@ -270,6 +273,29 @@ def test_a_field_list_keeps_every_frame_of_those_fields_and_nothing_else(tmp_pat
     again = archive_product(some, *stores(client, some))
     assert archive.ops == before  # a second pass writes nothing
     assert (again.written, again.runs_written, again.already_archived) == ([], [], 9 * 5)
+
+
+@pytest.mark.parametrize("product_id", ["rrfs-conus", "rrfs-hi"])
+def test_rrfs_keeps_its_nomads_fields_and_nothing_else(tmp_path, product_id):
+    """The products as configured: AWS keeps RRFS's surface file, so only the upper air is archived."""
+    rrfs = load_config().product(product_id)
+    public, archive, client = buckets()
+    ci_pass(rrfs, tmp_path, public, NOW, "run1")
+    result = archive_product(rrfs, *stores(client, rrfs))
+    upper = ("wspd250", "wdir250", "hgt500", "vort500", "t850")
+    runs = remote_manifest(public, rrfs)["runs"]
+    assert result.runs_written and sorted(result.runs_written) == sorted(r["id"] for r in runs)
+    for run in runs:
+        doc = run_json(archive, rrfs, run["id"])
+        assert doc["archive"] == list(upper) and doc["run"]["hours"] == {f: [0, 6] for f in upper}
+        assert doc["run"]["files"] == {f: run["files"][f] for f in upper}
+        assert set(run["files"]) > set(upper)  # the public bucket has the surface too
+    assert {k.split("/")[0] for k in archive.objects} == {product_id}
+    assert {k.rsplit("/", 1)[1].split(".")[0] for k in archive.objects} == {*upper, "run"}
+    ops = list(archive.ops)
+    archive_product(rrfs, *stores(client, rrfs))
+    assert archive.ops == ops
+    assert mode_label(rrfs.archive) == "fields wspd250, wdir250, hgt500, vort500, t850"
 
 
 def test_a_field_list_run_gains_hours_and_a_field_that_was_missing(tmp_path, some):

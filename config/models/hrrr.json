@@ -1,0 +1,56 @@
+{
+  "name": "HRRR",
+  "credit": "NOAA",
+  "snowfall": "HRRR's own snowfall, liquid equivalent: the 6-hour difference of its running total.",
+  "source": {
+    "adapter": "noaa_idx",
+    "files": {
+      "sfc": "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{init:%Y%m%d}/conus/hrrr.t{init:%H}z.wrfsfcf{fhr:02d}.grib2"
+    },
+    "messages": {
+      "u250": { "file": "sfc", "search": ":UGRD:250 mb:" },
+      "v250": { "file": "sfc", "search": ":VGRD:250 mb:" },
+      "t2m": { "file": "sfc", "search": ":TMP:2 m above ground:" },
+      "d2m": { "file": "sfc", "search": ":DPT:2 m above ground:" },
+      "u10": { "file": "sfc", "search": ":UGRD:10 m above ground:" },
+      "v10": { "file": "sfc", "search": ":VGRD:10 m above ground:" },
+      "gust": { "file": "sfc", "search": ":GUST:surface:" },
+      "mslma": { "file": "sfc", "search": ":MSLMA:mean sea level:" },
+      "tp": { "file": "sfc", "search": ":APCP:surface:{total} acc" },
+      "rain_now": { "file": "sfc", "search": ":CRAIN:surface:{f} hour fcst:" },
+      "snow_now": { "file": "sfc", "search": ":CSNOW:surface:{f} hour fcst:" },
+      "icep_now": { "file": "sfc", "search": ":CICEP:surface:{f} hour fcst:" },
+      "fzra_now": { "file": "sfc", "search": ":CFRZR:surface:{f} hour fcst:" },
+      "sf": { "file": "sfc", "search": ":WEASD:surface:{total} acc" },
+      "gh500": { "file": "sfc", "search": ":HGT:500 mb:" },
+      "u500": { "file": "sfc", "search": ":UGRD:500 mb:" },
+      "v500": { "file": "sfc", "search": ":VGRD:500 mb:" },
+      "t850": { "file": "sfc", "search": ":TMP:850 mb:" },
+      "refc": { "file": "sfc", "search": ":REFC:entire atmosphere:" }
+    }
+  },
+  "cycle_interval_hours": 6,
+  "latency_minutes": 117,
+  "forecast_hours": { "min": 0, "max": 48, "step": 3, "model_max": 48 },
+  "lags_hours": [6, 12, 24],
+  "default_lag_hours": 24,
+  "fields": {
+    "wspd250": {},
+    "wdir250": {},
+    "t2m": {},
+    "d2m": {},
+    "wspd10": {},
+    "wdir10": {},
+    "gust": {},
+    "mslp": {},
+    "precip": { "min_fhr": 6 },
+    "snow": { "min_fhr": 6 },
+    "hgt500": {},
+    "vort500": {},
+    "t850": {},
+    "refc": {}
+  },
+  "products": {
+    "hrrr": { "grid": "conus005", "regrid": true, "nodata": true }
+  }
+}
