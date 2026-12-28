@@ -339,6 +339,9 @@ What the workflows do:
      keep but doesn't. It runs even when nothing changed, so any later job retries a failed copy
      while the run is still public, and it comes after the sync, so a failure (which fails the job,
      and GitHub emails) never holds up the site.
+  5. `wxtrend points` records the league's points of each run that's complete and not recorded yet,
+     from the public bucket. It runs even when an earlier step failed, since a run that leaves the
+     public bucket unrecorded can't always be fetched again.
 
   Nothing is cached between runs and nothing is deployed: R2's manifest is the source of truth. When
   nothing changed, verify and sync are skipped.
