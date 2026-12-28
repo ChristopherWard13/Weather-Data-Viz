@@ -203,6 +203,7 @@ uv run wxtrend update --remote               # what CI runs: R2's manifest decid
 uv run wxtrend verify --remote               # run files not on disk must be named by R2's manifest
 uv run wxtrend sync                          # publish to R2: new run files, then the manifest, then prune
 uv run wxtrend archive                       # copy what the private archive keeps but lacks from the public bucket
+uv run wxtrend points                        # record each run's forecast at the league's cities in the private archive
 uv run wxtrend storage                       # both buckets' sizes; fails over the budgets in config/site.json
 uv run wxtrend repack                        # pack a local store's loose frames into run files (no fetching)
 ```
@@ -211,7 +212,7 @@ Every command takes `--product` (`gfs`, the default, `ecmwf`, `gdps`, `icon`, `a
 `ecmwf-ens`, `aigefs`, `hgefs`, `hrrr`, `rrfs-conus`, `rrfs-hi` or `hrdps`), e.g.
 `uv run wxtrend update --product ecmwf`. Each product is stored in `<data-dir>/<product>/` (e.g.
 `data/gfs/`), the same layout as the bucket. The R2 commands read `R2_ACCOUNT_ID`,
-`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` from the environment; `archive` and
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` from the environment; `archive`, `points` and
 `storage` read `R2_ACCOUNT_ID`, `R2_BUCKET`, `ARCHIVE_ACCESS_KEY_ID`, `ARCHIVE_SECRET_ACCESS_KEY`
 and `ARCHIVE_BUCKET`.
 
@@ -229,6 +230,17 @@ so a bucket lock can refuse every overwrite and delete: when a run gains hours, 
 new version (`run.2.json`, `run.3.json`, ...) and **the highest version is the run's manifest**
 (`archive.read_run`). A run file already there isn't written again. Runs archived before run files
 (2026-10-13 to the switch) keep the old layout, a file per frame, and a run.json without `files`.
+
+**The league's points:** `wxtrend points` (`points.py`) records what each run forecast at 329 cities,
+Station ID's 328 and those in `config/league/cities.json` (Honolulu), as
+`league/points/<product>/<run>.json` in the archive: temperature, dew point, wind speed, 6-hour
+precipitation and snowfall at every forecast hour. Each value is there twice, interpolated between
+the four grid points around the city, as the map is shaded (`bilinear`), and at the nearest grid
+point, as the hover readout shows (`nearest`); `shared/test-vectors/points.json` checks both against
+the site's own code. A file is written once, when every hour is there. A run that never gets them
+all is written in the last pass before it leaves the public bucket, with `complete` false and its
+`missing_hours`. `public_at` is when the run's last file reached the public bucket, so for a
+complete run it's when the run was first complete on the site, even if a later pass wrote the file.
 
 **Latest complete cycle:** `update` steps back from the current cycle (6-hourly; 12-hourly for
 ECMWF). It sends HEAD requests for the index file of every forecast hour it needs (the model's
@@ -533,6 +545,7 @@ and the model files into the frontend.
 | | `conus005`, `hi0025` | 22–52°N, 126–66°W at 0.05°; 18.5–22.5°N, 161–154.5°W at 0.025° | For the regional models: HRRR, `rrfs-conus` and HRDPS; `rrfs-hi` |
 | `regions.json` | `regions` | North America (`na025`), Mainland US, 8 US regions, Hawaii | Zoom boxes, `parent` (breadcrumb and <kbd>Esc</kbd>), `states` merged into click targets by `npm run basemap`; `"hit": "box"` makes the whole box the target (Hawaii's islands are too small). `npm run basemap` also writes each state's box and label point to `web/src/assets/states.json`: the 48 states (not DC or Hawaii) become zoom targets under their region |
 | `cities.json` | `cities` | 42 tier-1 and 66 tier-2 cities | Map labels: tier 1 at every zoom, tier 2 in views narrower than 25° of longitude |
+| `league/cities.json` | `cities` | Honolulu | Cities whose forecasts are recorded besides Station ID's (`games/station-cities.json`) |
 | `models/<id>.json` | `credit` | NOAA; ECMWF (CC BY 4.0; modified); Environment and Climate Change Canada; Deutscher Wetterdienst (CC BY 4.0; modified) | Who presentation frames and exports credit. No ", " inside one: exports break the credit line there |
 | | `name`, `source` | GFS: Herbie, `pgrb2.0p25` on AWS. ECMWF/AIFS: `ecmwf_opendata` on Google Cloud, 4 connections. GEM: `msc_files`; ICON: `dwd_icon`, 24 connections | `source.index_url` templates one hour's index. The ECMWF ENS mean adds `mean_index_urls` (the files with ECMWF's own mean, by last step) and `members` (50), on 96 connections (16 for each of 6 workers). GEM and ICON have `file_url` and `variables` (each GRIB variable's file) instead, and ICON `grid_files` (its cells' coordinates) |
 | | `about` | ECMWF ENS mean only | What the model's fields are made of, shown under the view's explanation |
@@ -649,10 +662,14 @@ and the model files into the frontend.
     runs topped up when they fill in, an encoding change refused for every field a rewrite covers,
     and runs archived in the old layout kept until they gain hours (keeping any field the public
     bucket has since dropped)
+  - the league's points: the shared vectors, one file per run however often the step runs, a run
+    waiting for its hours or recorded without them before it leaves, and one bad run not stopping
+    the others
 - **vitest** (`web/tests`):
   - the shared alignment and Δ vectors
   - decoding the shared Python-encoded frame fixture, and reading the shared run file's index and
     frames
+  - the shading's and the hover's value at a point, on the vectors the league's points are checked with
   - the frame cache reading a run file's index once, then frames by byte range, a header longer than
     the first bytes read, whole files when a server ignores ranges or a browser refuses them (but
     not after one network blip), urgent frames starting a preload's shared download, every frame
