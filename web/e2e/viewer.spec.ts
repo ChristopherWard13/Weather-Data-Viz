@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseIndex } from "../src/frames";
 import { PTYPE_COLORS, PTYPE_UNSPECIFIED, rgbaOf } from "../src/palettes";
@@ -11,6 +11,13 @@ import { PTYPE_COLORS, PTYPE_UNSPECIFIED, rgbaOf } from "../src/palettes";
 const dataRoot = process.env.WXTREND_DATA_DIR ?? fileURLToPath(new URL("../../data/", import.meta.url));
 const manifestOf = (product: string) => JSON.parse(readFileSync(`${dataRoot}/${product}/manifest.json`, "utf8"));
 const manifest = manifestOf("gfs");
+// HRRR is the regional in the CI data. RRFS's and HRDPS's sources had already dropped the pinned
+// cycle, so without local data for them the site is told they have no runs yet.
+const NO_DATA = ["rrfs-conus", "rrfs-hi", "hrdps"].filter((id) => !existsSync(`${dataRoot}/${id}/manifest.json`));
+/** What the model bar says of the regionals over North America, after any models that lack the field. */
+const REGIONALS_OUT = NO_DATA.length
+  ? "HRRR (doesn't cover North America); RRFS, HRDPS (data couldn't be loaded)"
+  : "HRRR, RRFS, HRDPS (doesn't cover North America)";
 const shot = (name: string) => fileURLToPath(new URL(`../../docs/${name}.png`, import.meta.url));
 
 const initOf = (id: string) => new Date(Date.UTC(+id.slice(0, 4), +id.slice(4, 6) - 1, +id.slice(6, 8), +id.slice(8, 10)));
@@ -77,6 +84,9 @@ function watchPlay(page: Page, ms: number) {
 // show the site as visitors see it. Tests about lateness set their own time.
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date(initOf(manifest.latest).getTime() + 2 * 3600e3));
+  for (const id of NO_DATA) {
+    await page.route(`**/data/${id}/manifest.json`, (r) => r.fulfill({ json: { ...manifestOf("hrrr"), product: id, latest: null, runs: [] } }));
+  }
 });
 
 function watchForErrors(page: Page): string[] {
@@ -364,7 +374,7 @@ test("snowfall at 10:1 per 6 h, 24 h and in total, offered only for models with 
   // Models with no snow output aren't offered, and the note says why
   await expect(chip(page, "AIGFS")).toBeHidden();
   await expect(chip(page, "ECMWF ENS mean")).toBeVisible();
-  await expect(page.locator("#model-note")).toHaveText("Not shown: AIGFS, AIGEFS mean, HGEFS mean (no snowfall output)");
+  await expect(page.locator("#model-note")).toHaveText(`Not shown: AIGFS, AIGEFS mean, HGEFS mean (no snowfall output); ${REGIONALS_OUT}`);
   await expect(page.locator("#explain-view")).toContainText("GFS has no snowfall field");
 
   // 24 h: the four 6-h amounts ending at the valid time
@@ -593,7 +603,7 @@ test("GEM and ICON: their own snowfall and gusts, regridded to the 0.25° map", 
     await ready(page, "forecast", "wind10");
     await expect(page.locator("#title")).toContainText(`${name} `);
     await expect(page.locator("#explain-view")).toContainText(
-      "GFS's and GEM's are instantaneous; ECMWF's is the maximum since its previous output (the last hour to F090, 3 hours to F144, then 6 hours); ICON's is the maximum in the last hour.");
+      "GFS's, GEM's and the regional models' are instantaneous; ECMWF's is the maximum since its previous output (the last hour to F090, 3 hours to F144, then 6 hours); ICON's is the maximum in the last hour.");
   }
   // ICON's gust is a maximum over the hour before, so it starts at F006, like ECMWF's
   await page.goto("/?m=icon&v=wind10&var=gust&f=0&mode=fcst");
@@ -632,19 +642,89 @@ test("ECMWF ENS mean: 500 mb without vorticity, a jet without direction, and wha
   expect(errors).toEqual([]);
 });
 
-// Until a model in the bar outputs reflectivity. At the regionals' launch, replace this.
-test("simulated radar isn't offered while no model has it, even to a link", async ({ page }) => {
+// ---------------------------------------------------------------- Phase 5: the regional models
+
+test("HRRR: every view renders real data in forecast and trend modes", async ({ page }) => {
   const errors = watchForErrors(page);
-  await page.goto("/?m=gfs&v=radar&f=24&mode=fcst");
-  await expect(page.locator("#app")).toHaveAttribute("data-state", "ready");
+  for (const view of [...VIEWS, "radar"]) {
+    await page.goto(`/?m=hrrr&r=us&v=${view}&f=21&lag=24&mode=fcst`);
+    await ready(page, "forecast", view);
+    await expect(page.locator("#app")).toHaveAttribute("data-product", "hrrr");
+    let px = await pixelStats(page);
+    expect(px.colored / px.total, `${view} forecast shading`).toBeGreaterThan(0.01);
+    await page.getByRole("radio", { name: "Trend" }).click();
+    await ready(page, "delta", view);
+    px = await pixelStats(page);
+    expect(px.red + px.blue, `${view} trend shading`).toBeGreaterThan(1000);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("simulated radar opens on a model that has it, from a link or its key", async ({ page }) => {
+  const errors = watchForErrors(page);
+  await page.goto("/?m=gfs&r=us&v=radar&f=24&mode=fcst");
+  await ready(page, "forecast", "radar");
+  await expect(page.locator("#title")).toHaveText("HRRR simulated radar");
+  await expect(page.locator("#banner")).toContainText("GFS doesn't output");
+  await expect(page.locator("#colorbar")).toHaveAttribute("data-kind", "bins");
+  await expect(chip(page, "HRRR")).toHaveAttribute("aria-checked", "true");
+  await expect(chip(page, "GFS")).toBeHidden();
+  // The first eight fields keep their number keys
+  await expect(page.locator("#keys-last")).toHaveText("9");
+  await page.keyboard.press("1");
   await expect(page.locator("#app")).not.toHaveAttribute("data-view", "radar");
-  await expect(fieldButton(page, "Simulated radar")).toHaveCount(0);
-  await expect(page.locator("#keys-step")).toHaveText("6 h");
-  await expect(page.locator("#keys-last")).toHaveText("8");
-  // A key past the last field does nothing
-  const view = await page.locator("#app").getAttribute("data-view");
   await page.keyboard.press("9");
-  await expect(page.locator("#app")).toHaveAttribute("data-view", view!);
+  await ready(page, "forecast", "radar");
+  await page.goto("/?m=hrrr&r=us&v=radar&f=24&mode=fcst");
+  await ready(page, "forecast", "radar");
+  await expect(page.locator("#banner")).toBeHidden();
+  await page.screenshot({ path: shot("screenshot-radar"), fullPage: false, scale: "css" });
+  expect(errors).toEqual([]);
+});
+
+test("HRRR steps 3 h, and switching to a global and back keeps the valid time", async ({ page }) => {
+  const errors = watchForErrors(page);
+  await page.goto("/?m=hrrr&r=us&v=t2m&f=21&mode=fcst");
+  await ready(page, "forecast", "t2m");
+  await expect(page.locator("#keys-step")).toHaveText("3 h");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#fhr-readout")).toContainText("F024");
+  const valid = (await page.locator("#fhr-readout strong").textContent())!;
+  await chip(page, "GFS").click();
+  await expect(page.locator("#title")).toContainText("GFS");
+  await ready(page, "forecast", "t2m");
+  await expect(page.locator("#fhr-readout strong")).toHaveText(valid);
+  await expect(page.locator("#keys-step")).toHaveText("6 h");
+  await chip(page, "HRRR").click();
+  await expect(page.locator("#title")).toContainText("HRRR");
+  await ready(page, "forecast", "t2m");
+  await expect(page.locator("#fhr-readout strong")).toHaveText(valid);
+  expect(errors).toEqual([]);
+});
+
+test("side by side with a global, an hour it lacks keeps the region on both maps", async ({ page }) => {
+  const errors = watchForErrors(page);
+  const mapB = () => page.locator("#panel-b canvas").first().evaluate((c) => (c as HTMLCanvasElement).toDataURL());
+  await page.goto("/?m=hrrr&r=us&v=wind10&mode=compare&c=gfs&cv=side&f=27");
+  await ready(page, "forecast", "wind10");
+  await expect(page.locator("#banner")).toContainText("its frames are every 6 h");
+  const opened = await mapB(); // drawn before the second map has shown any GFS frame
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#fhr-readout")).toContainText("F024");
+  await expect(page.locator("#app")).toHaveAttribute("data-frame-b", "forecast");
+  expect((await mapB()) === opened).toBe(false);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#banner")).toContainText("its frames are every 6 h");
+  expect((await mapB()) === opened).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("a region HRRR doesn't cover falls back to a global", async ({ page }) => {
+  const errors = watchForErrors(page);
+  await page.goto("/?m=hrrr&r=na&v=t2m&f=24&mode=fcst");
+  await ready(page, "forecast", "t2m");
+  await expect(page.locator("#banner")).toContainText("HRRR doesn't cover North America");
+  await expect(chip(page, "GFS")).toHaveAttribute("aria-checked", "true");
   expect(errors).toEqual([]);
 });
 
@@ -657,7 +737,7 @@ test("fields a model lacks aren't offered: dew point falls back within the group
   await ready(page, "forecast", "t2m");
   // AIFS has dew point and shares AIGFS's group
   await expect(page.locator("#banner")).toHaveText("AIGFS doesn't output dew point, so this shows AIFS.");
-  await expect(page.locator("#model-note")).toHaveText("Not shown: AIGFS, AIGEFS mean, HGEFS mean (no dew point output)");
+  await expect(page.locator("#model-note")).toHaveText(`Not shown: AIGFS, AIGEFS mean, HGEFS mean (no dew point output); ${REGIONALS_OUT}`);
   await expect(chip(page, "GEFS mean")).toBeVisible(); // derived from 2 m T and RH
   // The ensemble means fall back to GEFS mean, the one in their group with dew point
   await page.goto("/?m=hgefs&v=t2m&var=dewpt&f=24");
@@ -723,7 +803,7 @@ test("a field the model lacks hides its chip and falls back to another model", a
   await page.goto("/?m=aifs&v=wind10&var=speed&f=24");
   await ready(page, "forecast", "wind10");
   await expect(chip(page, "AIFS")).toHaveAttribute("aria-checked", "true");
-  await expect(page.locator("#model-note")).toBeEmpty();
+  await expect(page.locator("#model-note")).toHaveText(`Not shown: ${REGIONALS_OUT}`);
   const valid = (await page.locator("#fhr-readout strong").textContent())!;
 
   await fieldButton(page, "Gusts").click();
@@ -736,14 +816,14 @@ test("a field the model lacks hides its chip and falls back to another model", a
   await expect(chip(page, "AIFS")).toBeHidden();
   await expect(page.locator('.mgroup[data-group="AI"]')).toBeHidden(); // an empty group collapses
   await expect(page.locator("#model-note")).toHaveText(
-    "Not shown: AIFS, AIGFS, GEFS mean, ECMWF ENS mean, AIGEFS mean, HGEFS mean (no gust output)");
+    `Not shown: AIFS, AIGFS, GEFS mean, ECMWF ENS mean, AIGEFS mean, HGEFS mean (no gust output); ${REGIONALS_OUT}`);
   await expect(page.locator('.mgroup[data-group="Ensemble mean"]')).toBeHidden();
 
-  // Back to a field AIFS has: its chip returns, and the note goes
+  // Back to a field AIFS has: its chip returns, and the note no longer names it
   await fieldButton(page, "Wind").click();
   await ready(page, "forecast", "wind10");
   await expect(chip(page, "AIFS")).toBeVisible();
-  await expect(page.locator("#model-note")).toBeEmpty();
+  await expect(page.locator("#model-note")).toHaveText(`Not shown: ${REGIONALS_OUT}`);
   // A link asking for an impossible combination falls back the same way
   await page.goto("/?m=aifs&v=wind10&var=gust&f=24");
   await ready(page, "forecast", "wind10");

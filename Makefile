@@ -13,6 +13,10 @@ E2E_DATA ?= $(CURDIR)/e2e-data
 E2E_CYCLE := 2026101400
 E2E_HOURS := 0-60
 E2E_PRODUCTS := gfs ecmwf aifs gefs
+# The regional in the browser tests, from AWS too; its runs end at F048. RRFS's upper-air
+# files (NOMADS, 2 days) and HRDPS's (30 days) for the pinned cycle were gone by its launch.
+E2E_REGIONALS := hrrr
+E2E_REGIONAL_HOURS := 0-48
 
 # NOMADS keeps AIGFS about 11 days and AIGEFS/HGEFS 2, MSC keeps GEM (GDPS) 30,
 # and DWD keeps only the latest ICON run of each hour of day, so a pinned cycle
@@ -59,7 +63,8 @@ setup: ## Install Python and npm dependencies and Playwright's Chromium
 # The ECMWF ENS mean averages 50 members, about 300 MB of downloads an hour (some
 # 90 GB for its window, 70 with QUICK=1), so it's opt-in: PRODUCTS="... ecmwf-ens".
 # GEM and ICON download whole files, about 20 and 50 MB an hour (4 GB for GEM's
-# window; DWD has only ICON's latest two runs).
+# window; DWD has only ICON's latest two runs). Neither are the regionals, which take
+# minutes each and about 1 GB of memory a worker: PRODUCTS="gfs hrrr rrfs-conus rrfs-hi hrdps".
 PRODUCTS ?= gfs ecmwf gdps icon aifs aigfs gefs aigefs hgefs
 
 data: ## Process each product's latest complete cycle and retention window into data/<product>/
@@ -83,6 +88,9 @@ e2e: ## Headless browser tests against the production build and data/ (WXTREND_D
 e2e-data: ## Build the CI e2e dataset (each product's pinned cycle and lag runs, F000-F060) into e2e-data/
 	cd pipeline && for p in $(E2E_PRODUCTS); do \
 	  uv run wxtrend --data-dir $(E2E_DATA) update --product $$p --cycle $(E2E_CYCLE) --quick --hours $(E2E_HOURS) || exit 1; \
+	done
+	cd pipeline && for p in $(E2E_REGIONALS); do \
+	  uv run wxtrend --data-dir $(E2E_DATA) update --product $$p --cycle $(E2E_CYCLE) --quick --hours $(E2E_REGIONAL_HOURS) || exit 1; \
 	done
 	mkdir -p $(E2E_DATA)
 	$(if $(E2E_FIXTURES_FILE),cp $(E2E_FIXTURES_FILE),curl -fsSL --retry 3 -o) $(E2E_DATA)/fixtures.tar.gz $(if $(E2E_FIXTURES_FILE),,$(E2E_FIXTURES_URL))

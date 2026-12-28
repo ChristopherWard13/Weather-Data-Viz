@@ -18,12 +18,14 @@
     "snow:24h": { "trend_limit": 8, "auto_round": 2 },
     "snow:total": { "trend_limit": 12, "auto_round": 2 },
     "h500": { "trend_limit": 60, "auto_round": 10 },
-    "t850": { "trend_limit": 8, "auto_round": 2 }
+    "t850": { "trend_limit": 8, "auto_round": 2 },
+    "radar": { "trend_limit": 40, "auto_round": 10 }
   },
   "model_bar": [
     { "group": "Global", "products": ["gfs", "ecmwf", "gdps", "icon"] },
     { "group": "AI", "products": ["aifs", "aigfs"] },
-    { "group": "Ensemble mean", "products": ["gefs", "ecmwf-ens", "aigefs", "hgefs"] }
+    { "group": "Ensemble mean", "products": ["gefs", "ecmwf-ens", "aigefs", "hgefs"] },
+    { "group": "Regional", "products": ["hrrr", "rrfs-conus", "rrfs-hi", "hrdps"] }
   ],
   "pipeline": {
     "lookback_cycles": 8,

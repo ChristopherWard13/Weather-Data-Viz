@@ -41,7 +41,8 @@ describe("regions", () => {
     expect(check(["na"])).toThrow("na"); // bigger than the grid
     expect(check(["ny"])).toThrow("ny"); // states follow their region
     expect(check([])).toThrow("empty");
-    expect(config.products.every((p) => p.regions === null)).toBe(true); // globals cover everything
+    // Only HRDPS covers part of its grid
+    expect(config.products.filter((p) => p.regions !== null).map((p) => p.id)).toEqual(["hrdps"]);
   });
 
   it("find the region under a point from the merged state polygons", () => {

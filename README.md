@@ -1,12 +1,13 @@
 # Run to Run Wx
 
 **[runtorunwx.com](https://runtorunwx.com)** maps **GFS, ECMWF (IFS), GEM, ICON, AIFS and AIGFS
-forecasts and the GEFS, ECMWF ENS, AIGEFS and HGEFS ensemble means, how each has changed between model runs,
-and how the models differ**. It started as a 250 mb
+forecasts, the GEFS, ECMWF ENS, AIGEFS and HGEFS ensemble means, and the regional HRRR, RRFS and HRDPS, how each
+has changed between model runs, and how the models differ**. It started as a 250 mb
 wind-speed version of the Tropical Tidbits "trend" overlays (as the GFS Trend Viewer). It now has
-eight fields, each with **Forecast**, **Trend** and **Compare** modes, across each model's full
+nine fields, each with **Forecast**, **Trend** and **Compare** modes, across each model's full
 forecast range (GFS, AIGFS and the GEFS and AIGEFS means 16 days, ECMWF, AIFS and the ECMWF ENS
-mean 15 days, GEM and the HGEFS mean 10 days, ICON 7.5 days), for North America or a focused region.
+mean 15 days, GEM and the HGEFS mean 10 days, ICON 7.5 days, RRFS 3.5 days, HRRR and HRDPS 2 days), for North
+America or a focused region.
 
 ![Jet stream trend: Δ|V| shading with isotachs and flow arrows](docs/screenshot.png)
 
@@ -18,9 +19,9 @@ mean 15 days, GEM and the HGEFS mean 10 days, ICON 7.5 days), for North America 
 |---|---|---|---|---|
 | ![GFS 500 mb vorticity and heights](docs/screenshot-500mb.png) | ![ECMWF 500 mb vorticity and heights](docs/screenshot-ecmwf.png) | ![AIFS 500 mb vorticity and heights](docs/screenshot-aifs.png) | ![850 mb temperature with the 0 °C line](docs/screenshot-850mb.png) | ![The 375 px phone layout](docs/screenshot-mobile.png) |
 
-| 500 mb, GEM | 500 mb, ICON |
-|---|---|
-| ![GEM 500 mb vorticity and heights](docs/screenshot-gdps.png) | ![ICON 500 mb vorticity and heights](docs/screenshot-icon.png) |
+| 500 mb, GEM | 500 mb, ICON | Simulated radar, HRRR |
+|---|---|---|
+| ![GEM 500 mb vorticity and heights](docs/screenshot-gdps.png) | ![ICON 500 mb vorticity and heights](docs/screenshot-icon.png) | ![HRRR simulated radar with isobars](docs/screenshot-radar.png) |
 
 | Field | Forecast | Trend (current − older run, same valid time) | Overlays |
 |---|---|---|---|
@@ -28,15 +29,17 @@ mean 15 days, GEM and the HGEFS mean 10 days, ICON 7.5 days), for North America 
 | **Temperature**, **Dew point** (2 m) | °F or °C | Δ: red warmer, blue colder | freezing line, isotherms (10 °F or 5 °C), the older run's freezing line |
 | **Wind** (10 m sustained), **Gusts** | kt or mph | Δ: red windier, blue calmer | wind barbs (always kt), isobars every 4 hPa, H/L centers |
 | **Precipitation** | 6-hour total by dominant type: rain, snow, sleet, freezing rain (one neutral scale for models with no type output: AIGFS, AIGEFS, HGEFS). **Snow**: snowfall in inches at 10:1, from each model's own snow amount (GFS, ECMWF, GEM, ICON, AIFS and the GEFS and ECMWF ENS means). Either as a **24-h** or **Total** amount, summed over a window every map on screen shares | Δ amount over the same hours: green wetter (snowier), brown drier | isobars, H/L centers |
+| **Simulated radar** (HRRR and RRFS) | composite reflectivity (dBZ) | Δ of the strongest echo within about 40 km: red stronger, blue weaker | isobars, H/L centers |
 | **500 mb** | absolute vorticity (10⁻⁵ s⁻¹), or heights | Δ height (dam): red higher, blue lower | heights every 6 dam, the older run's heights |
 | **850 mb** | temperature (°F or °C) | Δ: red warmer, blue colder | freezing line, isotherms (5 °C or 10 °F), the older run's freezing line |
 
-The page has a **model bar** across the top (grouped Global · AI · Ensemble mean), a **Fields** sidebar on the
+The page has a **model bar** across the top (grouped Global · AI · Ensemble mean · Regional), a **Fields** sidebar on the
 left, the options on the right, and a **valid-time scrubber** under the map:
 
 - **Models:** switching keeps the field and the valid time. The bar shows only models that output
   the selected field, each with its latest run ("18Z"), and says who's missing ("Not shown: AIFS
-  (no gust output)"). Picking a field the current model lacks switches to another model with a
+  (no gust output)"). The regional models show only where their maps reach: HRRR and RRFS over the
+  mainland, RRFS over Hawaii, HRDPS over the northern half of the mainland. Picking a field the current model lacks switches to another model with a
   banner ("AIFS doesn't output gusts, so this shows GFS.").
 - **Regions and states:** hover a US region to outline it, click to zoom (or use the region menu);
   inside a region, click a state to zoom to it (a small state shows at least 6° × 4.5° around it).
@@ -55,7 +58,8 @@ left, the options on the right, and a **valid-time scrubber** under the map:
   these) and the units (kt or mph, °F or °C), remembered in the browser.
 - **Loops:** 1–8 frames a second, a range set with the handles under the scrubber (or "Next 7
   days"), a 1.5 s hold on the last frame, and "Preload loop" to fetch every frame first. "Zoom to
-  Days 1–7" narrows the scrubber. <kbd>←</kbd> <kbd>→</kbd> step 6 h, with <kbd>Shift</kbd> a day.
+  Days 1–7" narrows the scrubber. <kbd>←</kbd> <kbd>→</kbd> step 6 h (3 h for the regional models), with
+  <kbd>Shift</kbd> a day.
 - **Phones:** the model bar scrolls, Fields and Options are bottom sheets, and the scrubber is
   pinned to the bottom. Tap a region to zoom.
 - **Presentation mode** (<kbd>P</kbd> or **Present**, desktop): pick a layout (16:9 one map, two
@@ -85,8 +89,8 @@ In trend mode the shading is, for example,
 > Δ|V| = |V|(current run) − |V|(older run), both valid at the same time
 
 and the same rule applies to every field. The jet opens in trend mode; the others open in
-forecast mode. Surface wind is at 10 m, the standard height. Gusts are each model's own: GFS's and
-GEM's are instantaneous, ECMWF's is the maximum over the last 1, 3 or 6 hours (by forecast range),
+forecast mode. Surface wind is at 10 m, the standard height. Gusts are each model's own: GFS's, GEM's
+and the regional models' are instantaneous, ECMWF's is the maximum over the last 1, 3 or 6 hours (by forecast range),
 and ICON's the maximum over the last hour.
 
 The site is published at **https://runtorunwx.com** (Cloudflare Workers static assets on a custom
@@ -135,7 +139,7 @@ shared/test-vectors/   alignment, Δ, and frame-encoding cases checked by BOTH p
 docs/                  screenshots, adding-a-field.md (how to add the next data type)
 infra/                 r2-cors.json: the R2 bucket's CORS rules
 .github/workflows/     one caller per product (gfs.yml, ecmwf.yml, gdps.yml, icon.yml, aifs.yml, aigfs.yml,
-                       gefs.yml, ecmwf-ens.yml, aigefs.yml, hgefs.yml) → product.yml (dispatch or cron → pipeline → R2),
+                       gefs.yml, ecmwf-ens.yml, aigefs.yml, hgefs.yml, hrrr.yml, rrfs-conus.yml, rrfs-hi.yml, hrdps.yml) → product.yml (dispatch or cron → pipeline → R2),
                        scheduler.yml (deploys the Worker), freshness.yml (daily watchdog),
                        pages.yml (deploy on code changes), ci.yml (tests on push/PR)
 data/                  pipeline output, one directory per product, e.g. data/gfs/ (git-ignored)
@@ -204,7 +208,7 @@ uv run wxtrend repack                        # pack a local store's loose frames
 ```
 
 Every command takes `--product` (`gfs`, the default, `ecmwf`, `gdps`, `icon`, `aifs`, `aigfs`, `gefs`,
-`ecmwf-ens`, `aigefs` or `hgefs`), e.g.
+`ecmwf-ens`, `aigefs`, `hgefs`, `hrrr`, `rrfs-conus`, `rrfs-hi` or `hrdps`), e.g.
 `uv run wxtrend update --product ecmwf`. Each product is stored in `<data-dir>/<product>/` (e.g.
 `data/gfs/`), the same layout as the bucket. The R2 commands read `R2_ACCOUNT_ID`,
 `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` from the environment; `archive` and
@@ -214,7 +218,8 @@ and `ARCHIVE_BUCKET`.
 **The archive:** a private bucket (no public URL) keeps runs after they leave the public one. A
 product's `archive` setting (`products.<id>` in `config/models/`) says what it keeps: `"full"`,
 every frame, where the source keeps runs less than a year (AIGFS, AIGEFS and HGEFS from NOMADS, GEM
-from MSC's 30 days, ICON from DWD's one day), copied as the public run files are; or `"f000"`, the
+and HRDPS from MSC's 30 days, ICON from DWD's one day), copied as the public run files are; a list of
+field ids, every frame of only those (RRFS's upper air, which only NOMADS has); or `"f000"`, the
 analysis hour only (the default), every field's F000 read by byte range and written as one run
 file. Each archived run has a `runs/<run>/run.json`: the public manifest's product, model, grid and
 encoding, the hours archived and the run file holding each field's, and their fields' specs, so a
@@ -304,7 +309,7 @@ What the workflows do:
   (**Workers → runtorunwx-scheduler → Logs**).
 
 - **`gfs.yml`, `ecmwf.yml`, `gdps.yml`, `icon.yml`, `aifs.yml`, `aigfs.yml`, `gefs.yml`, `ecmwf-ens.yml`,
-  `aigefs.yml`, `hgefs.yml`**
+  `aigefs.yml`, `hgefs.yml`, `hrrr.yml`, `rrfs-conus.yml`, `rrfs-hi.yml`, `hrdps.yml`**
   (one small caller per product) set the schedule and
   `concurrency: product-<id>`, and run the reusable **`product.yml`**:
   1. `wxtrend update --product <id> --remote` reads the product's manifest from R2, fetches only the
@@ -336,6 +341,9 @@ What the workflows do:
   | AIFS 00/06/12/18Z, F000–F360 | 5:23–5:39 | T0 + 5:55 | T0 + 6:40 |
   | GEM 00/12Z, F000–F240 | 4:47–5:34 | T0 + 5:49 | T0 + 6:34 |
   | ICON 00/12Z, F000–F180 | 3:22–3:26 | T0 + 3:41 | T0 + 4:26, and T0 + 9:41 |
+  | HRRR 00/06/12/18Z, F000–F048 | by 1:57 | T0 + 2:12 | T0 + 2:57 |
+  | RRFS (both) 00/06/12/18Z, F000–F084 | by 3:35 | T0 + 3:50 | T0 + 4:35 |
+  | HRDPS 00/06/12/18Z, F000–F048 | by 3:32 | T0 + 3:47 | T0 + 4:32 |
 
   ICON has a third run because DWD replaces each run a day later: a run missed for a day is lost.
 
@@ -351,7 +359,7 @@ What the workflows do:
 - **`pages.yml`** deploys the site when `web/`, `config/` or `shared/` change. It first builds a small
   real dataset (for each product a pinned cycle and its lag runs, F000–F060, from the sources,
   never R2; the products whose sources keep days or weeks (NOMADS, GEM, ICON) and the ECMWF ENS
-  mean from a frozen bundle on a GitHub release) and runs the Playwright tests on it, then builds the production site, which reads its data from
+  mean from a frozen bundle on a GitHub release; HRRR stands for the regionals) and runs the Playwright tests on it, then builds the production site, which reads its data from
   `VITE_DATA_BASE` in `web/.env.production` (`https://data.runtorunwx.com/`), and deploys it with
   `wrangler deploy` (`web/wrangler.toml`). Hashed files under `/assets/` are cached for a year
   (`web/public/_headers`); pages are revalidated on every visit.
@@ -365,8 +373,9 @@ Things to know:
   and Cloudflare's edge caches it whole and serves byte ranges from the cache. **An encoding change
   needs a new field id**; never overwrite run files in place.
 - **Writes:** one object per run and field, not per frame, keeps R2's writes (Class A operations,
-  1 million free a month) at about 22,000 a month for all ten products and their archive copies,
-  where a file per frame took about 890,000.
+  1 million free a month) at about 22,000 a month for the ten global products and their archive copies,
+  where a file per frame took about 890,000. The four regional ones add about 12,000 (estimated from
+  their fields and runs).
 - **Byte ranges across origins:** the site (`runtorunwx.com`) reads frames from `data.runtorunwx.com`
   with a `Range` header. Chrome sends a simple range without a CORS preflight; `infra/r2-cors.json`
   also allows the header, for browsers that ask first. A server that answers with the whole file
@@ -515,13 +524,13 @@ and the model files into the frontend.
 | File | Key | Default | Notes |
 |---|---|---|---|
 | `site.json` | `views.jet.isotachs_kt` | 50–190 every 10, default [100] | |
-| | `views.<id>.trend_limit` / `auto_round` | jet ±60 kt, temperature ±20 °F, wind ±20 kt, precipitation ±0.5 in (24 h ±1, Total ±2), snowfall ±4 in (24 h ±8, Total ±12), 500 mb ±60 m, 850 mb ±8 °C | Fixed trend scale; auto rounds max\|Δ\| up. Precipitation's totals and snowfall have their own keys (`precip:24h`, `snow:total`, …) |
-| | `model_bar` | Global: gfs, ecmwf, gdps, icon · AI: aifs, aigfs · Ensemble mean: gefs, ecmwf-ens, aigefs, hgefs | Model-bar groups and their products, in order; the first product is the default and the last-resort fallback |
+| | `views.<id>.trend_limit` / `auto_round` | jet ±60 kt, temperature ±20 °F, wind ±20 kt, precipitation ±0.5 in (24 h ±1, Total ±2), snowfall ±4 in (24 h ±8, Total ±12), 500 mb ±60 m, 850 mb ±8 °C, radar ±40 dBZ | Fixed trend scale; auto rounds max\|Δ\| up. Precipitation's totals and snowfall have their own keys (`precip:24h`, `snow:total`, …) |
+| | `model_bar` | Global: gfs, ecmwf, gdps, icon · AI: aifs, aigfs · Ensemble mean: gefs, ecmwf-ens, aigefs, hgefs · Regional: hrrr, rrfs-conus, rrfs-hi, hrdps | Model-bar groups and their products, in order; the first product is the default and the last-resort fallback |
 | | `projection` | Lambert conformal, central meridian 110°W, parallels 30°/60° | A focused region is centered on its own middle meridian instead |
 | | `pipeline` | lookback 8 cycles, 6 worker processes, 3 attempts | |
 | `fields.json` | `<id>` | see the table above | The canonical catalog: label, bands and encodings, the same for every model |
 | `grids.json` | `na025` | 15–70°N, 170–50°W at 0.25° | Display grids. A cropped product's source must have its points on it; others are regridded |
-| | `conus005`, `hi0025` | 22–52°N, 126–66°W at 0.05°; 18.5–22.5°N, 161–154.5°W at 0.025° | For the regional models (mainland and Hawaii); no product uses them yet |
+| | `conus005`, `hi0025` | 22–52°N, 126–66°W at 0.05°; 18.5–22.5°N, 161–154.5°W at 0.025° | For the regional models: HRRR, `rrfs-conus` and HRDPS; `rrfs-hi` |
 | `regions.json` | `regions` | North America (`na025`), Mainland US, 8 US regions, Hawaii | Zoom boxes, `parent` (breadcrumb and <kbd>Esc</kbd>), `states` merged into click targets by `npm run basemap`; `"hit": "box"` makes the whole box the target (Hawaii's islands are too small). `npm run basemap` also writes each state's box and label point to `web/src/assets/states.json`: the 48 states (not DC or Hawaii) become zoom targets under their region |
 | `cities.json` | `cities` | 42 tier-1 and 66 tier-2 cities | Map labels: tier 1 at every zoom, tier 2 in views narrower than 25° of longitude |
 | `models/<id>.json` | `credit` | NOAA; ECMWF (CC BY 4.0; modified); Environment and Climate Change Canada; Deutscher Wetterdienst (CC BY 4.0; modified) | Who presentation frames and exports credit. No ", " inside one: exports break the credit line there |
@@ -532,9 +541,9 @@ and the model files into the frontend.
 | | `lags_hours` / `default_lag_hours` | GFS/AIFS 6, 12, 24, 48; ECMWF/GEM/ICON 12, 24, 48 / 48 | Retention = 1 + max lag / interval runs (9, or 5 for the 12-hourly models) |
 | | `fields.<id>` | all thirteen (AIFS: no gust) | The catalog fields this model provides: for Herbie a `search` regex (with `{f}`/`{a}` for buckets); `min_fhr` |
 | | `products.<id>` | `gfs`, `ecmwf`, `gdps`, `icon`, `aifs`, … on `na025`; `"regrid": true` for GEFS, GEM and ICON | A product is the model on one display grid; its id names the manifest |
-| | `products.<id>.archive` | `f000`; `full` for AIGFS, AIGEFS, HGEFS, GEM, ICON | What the private archive keeps of each run: every frame, or the analysis hour. It may also be a list of field ids, to keep only those fields' frames; `wxtrend archive` refuses a list until that's built |
+| | `products.<id>.archive` | `f000`; `full` for AIGFS, AIGEFS, HGEFS, GEM, ICON, HRDPS | What the private archive keeps of each run: every frame, or the analysis hour. It may also be a list of field ids, to keep only those fields' frames (RRFS's upper-air fields, which only NOMADS has) |
 | | `products.<id>.nodata` | `false` | `true` for a source that doesn't fill its display grid: every band then reserves its top value for missing points. Set it before the product's first run: it changes the encoding, so changing it later needs a new product id |
-| | `products.<id>.regions` | none | The only regions (ids from `regions.json`) to offer the product in, for a model that covers part of its grid. States follow their region. Checked at build; the model bar doesn't use it yet |
+| | `products.<id>.regions` | none | The only regions (ids from `regions.json`) to offer the product in, for a model that covers part of its grid. States follow their region. Checked at build. HRDPS sets it |
 
 ## Rendering notes
 
@@ -706,11 +715,11 @@ averaged. ECMWF does not accept any
 liability whatsoever for any error or omission in the data. The site's footer and the export
 credit ("ECMWF (CC BY 4.0; modified)") carry the same notice.
 
-The GEM maps use the Global Deterministic Prediction System from the
+The GEM and HRDPS maps use the Global and High Resolution Deterministic Prediction Systems from the
 [MSC Datamart](https://dd.weather.gc.ca/). Data Source:
 Environment and Climate Change Canada, under the
 [ECCC Data Servers End-use Licence](https://eccc-msc.github.io/open-data/licence/readme_en/). Run to
-Run Wx regrids it to the 0.25° display grid and derives wind speed and direction, precipitation type
+Run Wx regrids them to its 0.25° and 0.05° display grids and derives wind speed and direction, precipitation type
 and vorticity. The ICON maps are based on data from Deutscher Wetterdienst ([DWD](https://www.dwd.de/)),
 from its [open data server](https://opendata.dwd.de/weather/nwp/v1/m/icon/), published under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): gridded data reproduced graphically, regridded from ICON's icosahedral grid and re-encoded, with 500 mb heights, wind speed

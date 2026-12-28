@@ -200,12 +200,6 @@ for (const m of Object.values(modelFiles)) {
   for (const [id, p] of Object.entries(m.products)) checkProductRegions(id, p);
 }
 
-const views: Record<string, { trend_limit: number; auto_round: number }> = {
-  // Until config/site.json lists it with the first model that outputs radar
-  radar: { trend_limit: 40, auto_round: 10 },
-  ...site.views,
-};
-
 export const config = {
   /** Products in model-bar order; the first is the default. */
   products,
@@ -216,7 +210,7 @@ export const config = {
   isotachOptions: range(site.views.jet.isotachs_kt.min, site.views.jet.isotachs_kt.max, site.views.jet.isotachs_kt.step),
   defaultIsotachs: [...site.views.jet.isotachs_kt.default],
   views: Object.fromEntries(
-    Object.entries(views).map(([k, v]) => [k, { trendLimit: v.trend_limit, autoRound: v.auto_round }]),
+    Object.entries(site.views).map(([k, v]) => [k, { trendLimit: v.trend_limit, autoRound: v.auto_round }]),
   ) as Record<string, ViewConfig>,
   projection: {
     centralMeridian: site.projection.central_meridian,
