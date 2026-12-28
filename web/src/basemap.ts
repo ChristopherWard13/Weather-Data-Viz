@@ -3,6 +3,7 @@ import { feature } from "topojson-client";
 import type { Topology, GeometryObject } from "topojson-specification";
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
 import basemap from "./assets/basemap-50m.topo.json";
+import hawaiiCoast from "./assets/basemap-hawaii-10m.topo.json";
 import { boxBounds, domainOutline } from "./projection";
 import { config } from "./config";
 import type { Grid } from "./types";
@@ -13,9 +14,12 @@ const topo = basemap as unknown as Topology<Record<Layer | "regions" | "statePol
 const layers = Object.fromEntries(
   (["coastline", "countries", "states", "lakes"] as Layer[]).map((k) => [
     k,
-    feature(topo, topo.objects[k]) as unknown as Feature<Geometry>,
+    [feature(topo, topo.objects[k]) as unknown as Feature<Geometry>],
   ]),
-) as Record<Layer, Feature<Geometry>>;
+) as Record<Layer, Feature<Geometry>[]>;
+// Hawaii's coast is in its own, more detailed file (Natural Earth 1:10m); the main one leaves it out
+const hawaii = hawaiiCoast as unknown as Topology<{ coastline: GeometryObject }>;
+layers.coastline.push(feature(hawaii, hawaii.objects.coastline) as unknown as Feature<Geometry>);
 
 const STYLE: { layer: Layer; color: string; width: number }[] = [
   { layer: "states", color: "rgba(55, 55, 55, 0.72)", width: 0.85 },
@@ -32,7 +36,7 @@ export function drawBasemap(ctx: CanvasRenderingContext2D, proj: GeoProjection):
   ctx.lineCap = "round";
   for (const { layer, color, width } of STYLE) {
     ctx.beginPath();
-    path(layers[layer]);
+    for (const f of layers[layer]) path(f);
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
     ctx.stroke();

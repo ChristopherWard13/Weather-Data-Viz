@@ -126,7 +126,8 @@ web/                   static frontend (Vite + TypeScript + d3)
   src/views/           one module per view: what to load, how to shade, overlays, stats,
                        readout; index.ts lists the Fields sidebar
   src/                 map rendering, contours, barbs, pressure centers, palettes, frame loading
-  scripts/             one-off Natural Earth → TopoJSON basemap builder (lines and region hit areas)
+  scripts/             one-off Natural Earth → TopoJSON basemap builder (lines and region hit areas; 1:50m,
+                       with Hawaii's coastline from 1:10m)
   tests/               vitest unit tests
   e2e/                 Playwright tests against the production build and real data
 scheduler/             Cloudflare Worker that starts each product's workflow when its next cycle is due, and the daily games'
@@ -557,7 +558,8 @@ and the model files into the frontend.
   kept.
 - **Basemap:** Natural Earth 50m coastlines, borders, states/provinces and large lakes, plus US
   state polygons, both on their own (state click targets) and merged into region click targets, as
-  a bundled 124 KB TopoJSON. Lines outside the data domain are faded.
+  a bundled 124 KB TopoJSON. Hawaii's coastline is the 10m one, in its own 5.5 KB file: zoomed in, the
+  50m islands are a few straight edges. Lines outside the data domain are faded.
 - **Labels:** cities and state abbreviations are placed greedily (big cities, then states, then
   smaller cities), each name right of its dot or else left, skipping any that would overlap.
 - **Regions:** focusing a region refits the projection to its box and rebuilds the pixel lookup; the
