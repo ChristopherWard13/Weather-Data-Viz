@@ -1,0 +1,41 @@
+name: RRFS mainland
+
+# NOAA's RRFS over the mainland (3 km, regridded to conus005), the 00/06/12/18Z
+# runs to 84 h. Surface fields come from AWS, and the upper-air ones from NOMADS,
+# which keeps 2 days: a run missed for longer than that is gone. The last NOMADS
+# file is up 3:35 after init at the latest (NOMADS listings, 12 runs to
+# 2026-12-28; about 2:49 for the latest 06Z and 18Z). The main run fires at
+# T0+3:50 (+15 min) with a retry at T0+4:35; the scheduler Worker starts it sooner.
+# NOMADS limits each IP's requests a minute, so the product is paced at 60 a
+# minute (config "requests_per_minute"): a full backfill needs about 1,000,
+# hence the 75-minute timeout.
+# GitHub can start scheduled runs hours late (3-5.5 h on 2026-10-11). A late
+# run still does the right thing: it takes the latest complete cycle and fills
+# in whatever the window is missing, so lateness costs freshness, never data.
+on:
+  schedule:
+    - cron: "50 3,9,15,21 * * *"
+    - cron: "35 4,10,16,22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-rrfs-conus
+  cancel-in-progress: false
+
+jobs:
+  update:
+    uses: ./.github/workflows/product.yml
+    with:
+      product: rrfs-conus
+      regrid: true
+      timeout_minutes: 75
+    secrets:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      ARCHIVE_ACCESS_KEY_ID: ${{ secrets.ARCHIVE_ACCESS_KEY_ID }}
+      ARCHIVE_SECRET_ACCESS_KEY: ${{ secrets.ARCHIVE_SECRET_ACCESS_KEY }}

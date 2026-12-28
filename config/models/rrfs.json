@@ -32,7 +32,7 @@
     }
   },
   "cycle_interval_hours": 6,
-  "latency_minutes": 214,
+  "latency_minutes": 215,
   "forecast_hours": { "min": 0, "max": 84, "step": 3, "model_max": 84 },
   "lags_hours": [6, 12, 24],
   "default_lag_hours": 24,
