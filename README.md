@@ -237,10 +237,13 @@ Station ID's 328 and those in `config/league/cities.json` (Honolulu), as
 precipitation and snowfall at every forecast hour. Each value is there twice, interpolated between
 the four grid points around the city, as the map is shaded (`bilinear`), and at the nearest grid
 point, as the hover readout shows (`nearest`); `shared/test-vectors/points.json` checks both against
-the site's own code. A file is written once, when every hour is there. A run that never gets them
-all is written in the last pass before it leaves the public bucket, with `complete` false and its
-`missing_hours`. `public_at` is when the run's last file reached the public bucket, so for a
-complete run it's when the run was first complete on the site, even if a later pass wrote the file.
+the site's own code. `<run>.json` is written once, when every hour is there. A run with hours missing
+is written at once as `<run>.partial.json`, with `complete` false and its `missing_hours`, since it may
+leave the public bucket before the next pass; if some of them turn up it gets a new version
+(`<run>.partial.2.json`, ...), and `<run>.json` when they all have. So take `<run>.json`, and without
+it the highest partial version. `public_at` is when the run's last file reached the public bucket, so
+for a complete run it's when the run was first complete on the site, even if a later pass wrote the
+file. The 3-hourly models' 6-hour amounts are given every 3 hours, so their windows overlap.
 
 **Latest complete cycle:** `update` steps back from the current cycle (6-hourly; 12-hourly for
 ECMWF). It sends HEAD requests for the index file of every forecast hour it needs (the model's
@@ -339,8 +342,8 @@ What the workflows do:
      keep but doesn't. It runs even when nothing changed, so any later job retries a failed copy
      while the run is still public, and it comes after the sync, so a failure (which fails the job,
      and GitHub emails) never holds up the site.
-  5. `wxtrend points` records the league's points of each run that's complete and not recorded yet,
-     from the public bucket. It runs even when an earlier step failed, since a run that leaves the
+  5. `wxtrend points` records the league's points of each run not recorded yet, or with hours it
+     lacked when it was, from the public bucket. It runs even when an earlier step failed, since a run that leaves the
      public bucket unrecorded can't always be fetched again.
 
   Nothing is cached between runs and nothing is deployed: R2's manifest is the source of truth. When
@@ -666,7 +669,7 @@ and the model files into the frontend.
     and runs archived in the old layout kept until they gain hours (keeping any field the public
     bucket has since dropped)
   - the league's points: the shared vectors, one file per run however often the step runs, a run
-    waiting for its hours or recorded without them before it leaves, and one bad run not stopping
+    with hours missing recorded apart so its own file waits for them, and one bad run not stopping
     the others
 - **vitest** (`web/tests`):
   - the shared alignment and Δ vectors

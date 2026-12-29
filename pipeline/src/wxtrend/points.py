@@ -1,7 +1,9 @@
 """The league's venue points (build plan Phase 5.5, task 1): what every run of
 every product forecast at the candidate cities, kept in the private archive.
 
-    league/points/<product>/<YYYYMMDDHH>.json
+    league/points/<product>/<YYYYMMDDHH>.json             a run with every hour
+    league/points/<product>/<YYYYMMDDHH>.partial.json     one with hours missing, and its later
+    league/points/<product>/<YYYYMMDDHH>.partial.<n>.json versions as they fill in: .partial.2.json, ...
 
 The cities are Station ID's (``config/games/station-cities.json``) and those in
 ``config/league/cities.json``: 329. A file holds, for each field in ``FIELDS``
@@ -20,10 +22,12 @@ lists the cities outside the product's grid.
 
 ``record_points`` runs after each public sync and reads the public bucket, so a
 failed pass is made up by any later one while the run is still public. The
-archive's bucket lock lets a key be written once, so a run is written when every
-hour of these fields is there. One still missing hours is written in the last
-pass before it leaves the public bucket, with ``complete`` false and the hours
-in ``missing_hours``.
+archive's bucket lock lets a key be written once, so ``<run>.json`` is kept for a
+run with every hour of these fields. One with hours missing is written at once
+under a partial key, with ``complete`` false and the hours in ``missing_hours``,
+since it may leave the public bucket before the next pass; it gets a new version
+only when more hours turn up, and ``<run>.json`` when they all have. So a reader
+takes ``<run>.json``, and without it the partial file with the highest number.
 
 ``public_at`` is when the last of the run's files read here reached the public
 bucket, from R2's own record of the upload: for a complete run, when it was
@@ -38,18 +42,17 @@ import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
 from .archive import lock_refusals, write_once
 from .config import DEFAULT_CONFIG_DIR, Grid, Product
-from .cycles import cycle_id, floor_cycle, iso_z, parse_cycle_id
+from .cycles import iso_z, parse_cycle_id
 from .fields import decode_band
 from .manifest import SCHEMA_VERSION, expected_hours, grid_definition
 from .store import FILE_TEMPLATE, R2Store, SyncError, decode_frame, files_in, listed_in, unpack_frames
-from .update import target_cycles
 
 POINTS_VERSION = 1
 POINTS_PREFIX = "league/points/{product}"
@@ -68,10 +71,10 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class PointsResult:
-    written: list[str] = field(default_factory=list)  # runs recorded by this pass
-    incomplete: list[str] = field(default_factory=list)  # those of them with hours missing
-    already_recorded: int = 0
-    waiting: list[str] = field(default_factory=list)  # runs left for a later pass: hours still missing
+    written: list[str] = field(default_factory=list)  # complete runs recorded by this pass
+    partial: list[str] = field(default_factory=list)  # runs with hours missing, recorded as far as they go
+    already_recorded: int = 0  # complete runs recorded before
+    waiting: list[str] = field(default_factory=list)  # runs with hours missing and nothing new to record
     failed: list[tuple[str, str]] = field(default_factory=list)  # (run, error)
 
 
@@ -90,7 +93,9 @@ class Sampler:
 
     def __init__(self, grid: Grid, lats, lons):
         nx, ny = grid.nx, grid.ny
-        gx = ((np.asarray(lons, float) - grid.lon_min + 180) % 360 - 180) / grid.resolution
+        # The site's own steps (projection.ts, whose % is fmod): a city halfway between two columns goes to
+        # one or the other by the last bit
+        gx = (np.fmod(np.fmod(np.asarray(lons, float) - grid.lon_min, 360) + 540, 360) - 180) / grid.resolution
         gy = (np.asarray(lats, float) - grid.lat_max) / -grid.resolution
         self.inside = (gx >= 0) & (gx <= nx - 1) & (gy >= 0) & (gy <= ny - 1)
         gx, gy = gx[self.inside], gy[self.inside]
@@ -130,14 +135,17 @@ def missing_hours(product: Product, hours: dict[str, list[int]]) -> dict[str, li
     return out
 
 
-def oldest_kept_next(product: Product, latest: str, now: datetime) -> str:
-    """The oldest run the next pass can keep: an older one is public for the last time.
+def partial_key(run_id: str, n: int) -> str:
+    """Version ``n`` (from 1) of the file of a run with hours missing."""
+    return f"{run_id}.partial.json" if n == 1 else f"{run_id}.partial.{n}.json"
 
-    That pass's latest is normally the cycle after this one's, but it can be any up to
-    now when the source has been stuck and catches up."""
-    step = timedelta(hours=product.cycle_interval_hours)
-    upcoming = max(parse_cycle_id(latest) + step, floor_cycle(now, product.cycle_interval_hours))
-    return cycle_id(target_cycles(product, upcoming)[-1])
+
+def read_partial(points: R2Store, run_id: str) -> tuple[dict | None, int]:
+    """The newest file of a run with hours missing and its version, or (None, 0)."""
+    n = 0
+    while points.exists(partial_key(run_id, n + 1)):
+        n += 1
+    return (points.read_json(partial_key(run_id, n)) if n else None), n
 
 
 def build_points(product: Product, manifest: dict, run_id: str, public: R2Store, cities: list[dict],
@@ -201,7 +209,7 @@ def _check_manifest(product: Product, manifest: dict) -> None:
 
 def record_points(product: Product, public: R2Store, archive: R2Store, cities: list[dict],
                   now: datetime | None = None, workers: int = 8) -> PointsResult:
-    """Write the points of every public run that's ready and not recorded yet, oldest first.
+    """Write the points of every public run not recorded yet, or with hours it lacked when it was, oldest first.
     ``archive`` is the product's store in the archive bucket. A run that fails is
     reported in the result and doesn't stop the others."""
     if public.bucket == archive.bucket:
@@ -217,7 +225,6 @@ def record_points(product: Product, public: R2Store, archive: R2Store, cities: l
     points = R2Store(archive.client, archive.bucket, POINTS_PREFIX.format(product=product.id))
     result = PointsResult()
     listed = listed_in(manifest)
-    keep_from = oldest_kept_next(product, manifest["latest"], now)
 
     with ThreadPoolExecutor(workers) as pool:
         for run_id in sorted(listed):
@@ -227,12 +234,16 @@ def record_points(product: Product, public: R2Store, archive: R2Store, cities: l
                     result.already_recorded += 1
                     continue
                 gaps = missing_hours(product, listed[run_id])
-                if gaps and run_id >= keep_from:
+                if not any(fid in FIELDS for fid in listed[run_id]):
+                    log.warning("%s %s has none of the fields recorded here", product.id, run_id)
                     result.waiting.append(run_id)
                     continue
-                if not any(fid in FIELDS for fid in listed[run_id]):
-                    log.warning("%s %s leaves the public bucket with none of the fields recorded here", product.id, run_id)
-                    continue
+                if gaps:
+                    prior, version = read_partial(points, run_id)
+                    if prior and prior["missing_hours"] == gaps:
+                        result.waiting.append(run_id)
+                        continue
+                    key = partial_key(run_id, version + 1)
                 doc = build_points(product, manifest, run_id, public, cities, pool, now)
                 payload = (json.dumps(doc, separators=(",", ":")) + "\n").encode()
                 with lock_refusals(product.id):
@@ -241,11 +252,9 @@ def record_points(product: Product, public: R2Store, archive: R2Store, cities: l
                 log.error("%s %s: points not recorded: %s: %s", product.id, run_id, type(e).__name__, e)
                 result.failed.append((run_id, f"{type(e).__name__}: {e}"))
                 continue
-            result.written.append(run_id)
-            if gaps:
-                result.incomplete.append(run_id)
+            (result.partial if gaps else result.written).append(run_id)
             log.log(logging.WARNING if gaps else logging.INFO, "recorded %s's points at %d cities (%d kB)%s", run_id,
                     len(doc["cities"]), len(payload) // 1000, f", missing hours {gaps}" if gaps else "")
-    log.info("points: %d runs recorded, %d already there, %d waiting for hours, %d failed", len(result.written),
-             result.already_recorded, len(result.waiting), len(result.failed))
+    log.info("points: %d runs recorded, %d with hours missing, %d already there, %d waiting for hours, %d failed",
+             len(result.written), len(result.partial), result.already_recorded, len(result.waiting), len(result.failed))
     return result

@@ -531,9 +531,9 @@ def cmd_points(product: Product, store: FrameStore, args) -> int:
     result = record_points(product, *stores_from_env(product.id), cities)
     _github_summary(
         f"**{product.id}** → league points: runs recorded: {', '.join(result.written) or 'none'}"
-        + (f" (hours missing: {', '.join(result.incomplete)})" if result.incomplete else "")
+        + (f", with hours missing: {', '.join(result.partial)}" if result.partial else "")
         + f", {result.already_recorded} already there"
-        + (f", waiting for hours: {', '.join(result.waiting)}" if result.waiting else "")
+        + (f", still waiting for hours: {', '.join(result.waiting)}" if result.waiting else "")
         + (f", **failed: {', '.join(r for r, _ in result.failed)}**" if result.failed else "")
     )
     return 1 if result.failed else 0

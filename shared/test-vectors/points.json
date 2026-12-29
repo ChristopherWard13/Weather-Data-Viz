@@ -19,5 +19,14 @@
     {"lon": -99.3,     "lat": 39.55,   "bilinear": null, "nearest": null, "meaning": "nearest a missing sample"},
     {"lon": -100.0625, "lat": 39.75,   "bilinear": null, "nearest": null, "meaning": "just off the west edge"},
     {"lon": -99.75,    "lat": 40.0625, "bilinear": null, "nearest": null, "meaning": "just off the north edge"}
-  ]
+  ],
+  "halfway": {
+    "description": "Cities halfway between two columns of conus005, where the last bit of the arithmetic picks the nearest grid point: its column i and row j, from the site's nearestGridPoint.",
+    "grid": {"nx": 1201, "ny": 601, "lon0": -126, "lat0": 52, "dlon": 0.05, "dlat": -0.05, "lat_min": 22, "lat_max": 52, "lon_min": -126, "lon_max": -66},
+    "cases": [
+      {"id": "KAPF", "lon": -81.775,  "lat": 26.152, "i": 885, "j": 517},
+      {"id": "KCID", "lon": -91.725,  "lat": 41.883, "i": 685, "j": 202},
+      {"id": "KLAR", "lon": -105.675, "lat": 41.312, "i": 407, "j": 214}
+    ]
+  }
 }

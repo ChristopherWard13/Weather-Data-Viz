@@ -11,7 +11,9 @@ import type { Grid } from "../src/types";
 import { loadFixture } from "./vectors";
 
 interface Case { lon: number; lat: number; bilinear: number | null; nearest: number | null; meaning: string }
-const { grid, values, cases } = loadFixture<{ grid: Grid; values: (number | null)[]; cases: Case[] }>("points.json");
+interface Halfway { grid: Grid; cases: { id: string; lon: number; lat: number; i: number; j: number }[] }
+const { grid, values, cases, halfway } =
+  loadFixture<{ grid: Grid; values: (number | null)[]; cases: Case[]; halfway: Halfway }>("points.json");
 const field = Float32Array.from(values, (v) => v ?? NaN);
 const orNull = (v: number) => (Number.isNaN(v) ? null : v);
 
@@ -23,5 +25,11 @@ describe("a frame's value at a point", () => {
     const p = inside ? nearestGridPoint(grid, lon, lat) : null;
     expect(inside ? orNull(sample(field, lookup, 0, grid.nx)) : null).toEqual(bilinear);
     expect(p && orNull(field[p.j * grid.nx + p.i])).toEqual(nearest);
+  });
+});
+
+describe("the nearest grid point of a city halfway between two columns", () => {
+  it.each(halfway.cases)("$id", ({ lon, lat, i, j }) => {
+    expect(nearestGridPoint(halfway.grid, lon, lat)).toMatchObject({ i, j });
   });
 });
