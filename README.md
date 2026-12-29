@@ -203,6 +203,7 @@ uv run wxtrend update --remote               # what CI runs: R2's manifest decid
 uv run wxtrend verify --remote               # run files not on disk must be named by R2's manifest
 uv run wxtrend sync                          # publish to R2: new run files, then the manifest, then prune
 uv run wxtrend archive                       # copy what the private archive keeps but lacks from the public bucket
+uv run wxtrend backfill --product hrdps --from 2026112900 --to 2026122618  # archive runs older than the public bucket's
 uv run wxtrend storage                       # both buckets' sizes; fails over the budgets in config/site.json
 uv run wxtrend repack                        # pack a local store's loose frames into run files (no fetching)
 ```
@@ -211,8 +212,8 @@ Every command takes `--product` (`gfs`, the default, `ecmwf`, `gdps`, `icon`, `a
 `ecmwf-ens`, `aigefs`, `hgefs`, `hrrr`, `rrfs-conus`, `rrfs-hi` or `hrdps`), e.g.
 `uv run wxtrend update --product ecmwf`. Each product is stored in `<data-dir>/<product>/` (e.g.
 `data/gfs/`), the same layout as the bucket. The R2 commands read `R2_ACCOUNT_ID`,
-`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` from the environment; `archive` and
-`storage` read `R2_ACCOUNT_ID`, `R2_BUCKET`, `ARCHIVE_ACCESS_KEY_ID`, `ARCHIVE_SECRET_ACCESS_KEY`
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` from the environment; `archive`,
+`backfill` and `storage` read `R2_ACCOUNT_ID`, `R2_BUCKET`, `ARCHIVE_ACCESS_KEY_ID`, `ARCHIVE_SECRET_ACCESS_KEY`
 and `ARCHIVE_BUCKET`.
 
 **The archive:** a private bucket (no public URL) keeps runs after they leave the public one. A

@@ -1,9 +1,10 @@
-"""Command-line entry point: ``wxtrend update | fetch | verify | sync | archive | repack | inspect | game | storage``.
+"""Command-line entry point: ``wxtrend update | fetch | verify | sync | archive | backfill | repack | inspect | game | storage``.
 
 Each product's local store is ``<data-dir>/<product>/``, the same layout as the
 R2 bucket. ``update --remote``, ``verify --remote`` and ``sync`` reach R2 with
 the R2_* environment variables (see store.R2Store); ``archive`` with the
-ARCHIVE_* ones as well (see archive.py). ``game`` makes a daily game's puzzle
+ARCHIVE_* ones as well (see archive.py), and so does ``backfill``, which archives
+runs older than the public bucket's (see backfill.py). ``game`` makes a daily game's puzzle
 under ``<data-dir>/games/`` (see games/). ``storage`` checks both buckets'
 sizes against their budgets, with the archive's token (see usage.py).
 """
@@ -97,6 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("archive", parents=[common],
                    help="copy into the private archive the frames it should keep but doesn't, from the public bucket")
 
+    p = sub.add_parser("backfill", parents=[common],
+                       help="put into the private archive runs the source still has from before the public bucket's window")
+    p.add_argument("--from", dest="first", required=True, metavar="YYYYMMDDHH", help="the oldest run")
+    p.add_argument("--to", dest="last", required=True, metavar="YYYYMMDDHH", help="the newest run")
+    p.add_argument("--max-minutes", type=float, help="start no run after this long (start it again to carry on)")
+    p.add_argument("--dry-run", action="store_true", help="fetch the runs but write nothing")
+
     sub.add_parser("repack", parents=[common],
                    help="pack the local store's frames into run files and rewrite its manifest, without fetching "
                         "(converts a store in the schema-3 layout, such as an e2e fixture bundle)")
@@ -147,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     store = FrameStore(args.data_dir / product.id)
     handler = {
         "update": cmd_update, "fetch": cmd_fetch, "verify": cmd_verify, "sync": cmd_sync, "archive": cmd_archive,
-        "repack": cmd_repack, "inspect": cmd_inspect,
+        "backfill": cmd_backfill, "repack": cmd_repack, "inspect": cmd_inspect,
     }
     try:
         return handler[args.command](product, store, args)
@@ -516,6 +524,22 @@ def cmd_archive(product: Product, store: FrameStore, args) -> int:
         f"runs updated: {', '.join(result.runs_written) or 'none'}"
     )
     return 0
+
+
+def cmd_backfill(product: Product, store: FrameStore, args) -> int:
+    from .archive import stores_from_env
+    from .backfill import run_backfill, summary
+    from .fetch import fetch_hour
+
+    result = run_backfill(
+        product, *stores_from_env(product.id), parse_cycle_id(args.first), parse_cycle_id(args.last),
+        exists=exists_fn_for(product), fetch=fetch_hour, executor="process", max_minutes=args.max_minutes,
+        dry_run=args.dry_run,
+    )
+    line = summary(product, result, args.dry_run)
+    log.info(line)
+    _github_summary(line)
+    return 1 if result.failed or result.not_reached else 0
 
 
 def cmd_repack(product: Product, store: FrameStore, args) -> int:
