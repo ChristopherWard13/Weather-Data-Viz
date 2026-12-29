@@ -65,6 +65,7 @@ import struct
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -552,6 +553,10 @@ class R2Store:
                 return False
             raise
         return True
+
+    def modified(self, rel: str) -> datetime:
+        """When an object was uploaded (a HEAD request); a run file is written once, so when it became public."""
+        return self.client.head_object(Bucket=self.bucket, Key=self.prefix + rel)["LastModified"]
 
     def get_range(self, rel: str, start: int, end: int) -> bytes:
         """Bytes ``start`` to ``end`` (inclusive) of an object, or fewer if it ends sooner."""

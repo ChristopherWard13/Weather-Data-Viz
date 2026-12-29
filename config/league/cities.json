@@ -1,0 +1,6 @@
+{
+  "_comment": "The league's candidate cities (build plan Phase 5.5) that aren't among Station ID's: the league records every model run's forecast at the 328 in ../games/station-cities.json plus these (points.load_cities). Honolulu is the only Hawaii station in IEM's climate reports for 2026-12-20, the one day checked; its position and elev (metres) are from NOAA's Integrated Surface Database station list, read 2026-12-28.",
+  "cities": [
+    {"id": "PHNL", "city": "Honolulu", "state": "HI", "lat": 21.324, "lon": -157.939, "elev": 2, "tz": "Pacific/Honolulu"}
+  ]
+}

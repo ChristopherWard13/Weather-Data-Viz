@@ -4,7 +4,7 @@ import { type Lut, PTYPE_COLORS, QPF_BINS, rgbaOf } from "./palettes";
 const OUTSIDE: [number, number, number, number] = [0, 0, 0, 0];
 
 /** Bilinear sample of a native-grid field at lookup pixel k. */
-function sample(values: Float32Array, lookup: Lookup, k: number, nx: number): number {
+export function sample(values: Float32Array, lookup: Lookup, k: number, nx: number): number {
   const i = lookup.index[k];
   const wx = lookup.fx[k], wy = lookup.fy[k];
   const top = values[i] + (values[i + 1] - values[i]) * wx;

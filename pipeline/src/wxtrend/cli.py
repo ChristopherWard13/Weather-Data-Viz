@@ -1,11 +1,13 @@
-"""Command-line entry point: ``wxtrend update | fetch | verify | sync | archive | repack | inspect | game | storage``.
+"""Command-line entry point: ``wxtrend update | fetch | verify | sync | archive | points | repack | inspect | game | storage``.
 
 Each product's local store is ``<data-dir>/<product>/``, the same layout as the
 R2 bucket. ``update --remote``, ``verify --remote`` and ``sync`` reach R2 with
 the R2_* environment variables (see store.R2Store); ``archive`` with the
-ARCHIVE_* ones as well (see archive.py). ``game`` makes a daily game's puzzle
-under ``<data-dir>/games/`` (see games/). ``storage`` checks both buckets'
-sizes against their budgets, with the archive's token (see usage.py).
+ARCHIVE_* ones as well (see archive.py), and so does ``points``, which records
+each run's forecast at the league's cities there (see points.py). ``game`` makes
+a daily game's puzzle under ``<data-dir>/games/`` (see games/). ``storage``
+checks both buckets' sizes against their budgets, with the archive's token (see
+usage.py).
 """
 
 from __future__ import annotations
@@ -97,6 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("archive", parents=[common],
                    help="copy into the private archive the frames it should keep but doesn't, from the public bucket")
 
+    sub.add_parser("points", parents=[common],
+                   help="record each public run's forecast at the league's candidate cities in the private archive")
+
     sub.add_parser("repack", parents=[common],
                    help="pack the local store's frames into run files and rewrite its manifest, without fetching "
                         "(converts a store in the schema-3 layout, such as an e2e fixture bundle)")
@@ -147,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     store = FrameStore(args.data_dir / product.id)
     handler = {
         "update": cmd_update, "fetch": cmd_fetch, "verify": cmd_verify, "sync": cmd_sync, "archive": cmd_archive,
-        "repack": cmd_repack, "inspect": cmd_inspect,
+        "points": cmd_points, "repack": cmd_repack, "inspect": cmd_inspect,
     }
     try:
         return handler[args.command](product, store, args)
@@ -516,6 +521,22 @@ def cmd_archive(product: Product, store: FrameStore, args) -> int:
         f"runs updated: {', '.join(result.runs_written) or 'none'}"
     )
     return 0
+
+
+def cmd_points(product: Product, store: FrameStore, args) -> int:
+    from .archive import stores_from_env
+    from .points import load_cities, record_points
+
+    cities = load_cities(Path(args.config or os.environ.get("WXTREND_CONFIG") or DEFAULT_CONFIG_DIR))
+    result = record_points(product, *stores_from_env(product.id), cities)
+    _github_summary(
+        f"**{product.id}** → league points: runs recorded: {', '.join(result.written) or 'none'}"
+        + (f", with hours missing: {', '.join(result.partial)}" if result.partial else "")
+        + f", {result.already_recorded} already there"
+        + (f", still waiting for hours: {', '.join(result.waiting)}" if result.waiting else "")
+        + (f", **failed: {', '.join(r for r, _ in result.failed)}**" if result.failed else "")
+    )
+    return 1 if result.failed else 0
 
 
 def cmd_repack(product: Product, store: FrameStore, args) -> int:

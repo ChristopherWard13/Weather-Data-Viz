@@ -1,0 +1,32 @@
+{
+  "description": "Hand-computed values of a frame at points: bilinear between the four surrounding grid points (how the map is shaded, and what the league records) and the nearest grid point's (the hover readout). null marks a missing sample: a point beside one has no bilinear value, even at zero weight, and a point off the grid has neither. Used by pipeline/tests and web/tests.",
+  "grid": {"nx": 4, "ny": 3, "lon0": -100, "lat0": 40, "dlon": 0.25, "dlat": -0.25, "lat_min": 39.5, "lat_max": 40, "lon_min": -100, "lon_max": -99.25},
+  "values": [
+    10, 20, 30, 40,
+    50, 60, 70, 80,
+    90, 100, 110, null
+  ],
+  "cases": [
+    {"lon": -99.75,    "lat": 39.75,   "bilinear": 60,   "nearest": 60,   "meaning": "on a grid point"},
+    {"lon": -99.875,   "lat": 39.875,  "bilinear": 35,   "nearest": 60,   "meaning": "the middle of a cell; a tie goes east and south"},
+    {"lon": -99.9375,  "lat": 39.8125, "bilinear": 42.5, "nearest": 50,   "meaning": "a quarter of the way east, three quarters south"},
+    {"lon": 260.125,   "lat": 39.875,  "bilinear": 35,   "nearest": 60,   "meaning": "the same middle, in degrees east"},
+    {"lon": -100,      "lat": 40,      "bilinear": 10,   "nearest": 10,   "meaning": "the north-west corner"},
+    {"lon": -99.25,    "lat": 39.875,  "bilinear": 60,   "nearest": 80,   "meaning": "on the east edge"},
+    {"lon": -99.875,   "lat": 39.5,    "bilinear": 95,   "nearest": 100,  "meaning": "on the south edge"},
+    {"lon": -99.4375,  "lat": 39.6875, "bilinear": null, "nearest": 70,   "meaning": "beside a missing sample"},
+    {"lon": -99.5,     "lat": 39.75,   "bilinear": null, "nearest": 70,   "meaning": "on a grid point whose cell has a missing corner"},
+    {"lon": -99.3,     "lat": 39.55,   "bilinear": null, "nearest": null, "meaning": "nearest a missing sample"},
+    {"lon": -100.0625, "lat": 39.75,   "bilinear": null, "nearest": null, "meaning": "just off the west edge"},
+    {"lon": -99.75,    "lat": 40.0625, "bilinear": null, "nearest": null, "meaning": "just off the north edge"}
+  ],
+  "halfway": {
+    "description": "Cities halfway between two columns of conus005, where the last bit of the arithmetic picks the nearest grid point: its column i and row j, from the site's nearestGridPoint.",
+    "grid": {"nx": 1201, "ny": 601, "lon0": -126, "lat0": 52, "dlon": 0.05, "dlat": -0.05, "lat_min": 22, "lat_max": 52, "lon_min": -126, "lon_max": -66},
+    "cases": [
+      {"id": "KAPF", "lon": -81.775,  "lat": 26.152, "i": 885, "j": 517},
+      {"id": "KCID", "lon": -91.725,  "lat": 41.883, "i": 685, "j": 202},
+      {"id": "KLAR", "lon": -105.675, "lat": 41.312, "i": 407, "j": 214}
+    ]
+  }
+}

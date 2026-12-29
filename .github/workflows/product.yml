@@ -115,6 +115,20 @@ jobs:
           ARCHIVE_SECRET_ACCESS_KEY: ${{ secrets.ARCHIVE_SECRET_ACCESS_KEY }}
           ARCHIVE_BUCKET: runtorunwx-archive
 
+      # Records each run's forecast at the league's cities in the private
+      # archive, once per run, when its hours are all public. It reads only the
+      # public bucket, so it runs even when a step above failed: a run that
+      # leaves the bucket unrecorded can't always be fetched again.
+      - name: Record league points
+        if: ${{ !cancelled() }}
+        run: uv run --frozen wxtrend points --product "$PRODUCT"
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          ARCHIVE_ACCESS_KEY_ID: ${{ secrets.ARCHIVE_ACCESS_KEY_ID }}
+          ARCHIVE_SECRET_ACCESS_KEY: ${{ secrets.ARCHIVE_SECRET_ACCESS_KEY }}
+          ARCHIVE_BUCKET: runtorunwx-archive
+
       - name: Summary
         if: always()
         env:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import threading
+from datetime import datetime, timezone
 
 from botocore.exceptions import ClientError
 
@@ -24,6 +25,7 @@ class FakeS3:
         self.locked = False  # a bucket lock (R2's): no key is written twice or deleted
         # Keys (or prefixes) whose write lands but whose answer is lost, so boto3's retry is refused by the lock
         self.lost_answers: set[str] = set()
+        self.clock = datetime(2026, 10, 9, tzinfo=timezone.utc)  # what a write is stamped with (LastModified)
         self.denied = False  # the token can't read this bucket: HEAD answers 403
         self._lock = threading.Lock()
         self._buckets: dict[str, FakeS3] = {bucket: self}
@@ -62,7 +64,7 @@ class FakeS3:
             raise ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "HeadObject")
         if obj is None:
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
-        return {"ContentLength": len(obj["Body"])}
+        return {"ContentLength": len(obj["Body"]), "LastModified": obj.get("LastModified", b.clock)}
 
     def put_object(self, Bucket, Key, Body, ContentType, CacheControl):
         b = self._at(Bucket)
@@ -71,7 +73,8 @@ class FakeS3:
             if b._fails(Key):
                 raise ClientError({"Error": {"Code": "InternalError", "Message": "boom"}}, "PutObject")
             b._refuse_if_locked(Key, "PutObject")
-            b.objects[Key] = {"Body": bytes(Body), "ContentType": ContentType, "CacheControl": CacheControl}
+            b.objects[Key] = {"Body": bytes(Body), "ContentType": ContentType, "CacheControl": CacheControl,
+                              "LastModified": b.clock}
             b._lose_answer(Key, "PutObject")
         return {}
 
@@ -87,7 +90,7 @@ class FakeS3:
             if b._fails(Key):
                 raise ClientError({"Error": {"Code": "InternalError", "Message": "boom"}}, "CopyObject")
             b._refuse_if_locked(Key, "CopyObject")
-            b.objects[Key] = dict(obj)
+            b.objects[Key] = {**obj, "LastModified": b.clock}
             b._lose_answer(Key, "CopyObject")
         return {}
 
