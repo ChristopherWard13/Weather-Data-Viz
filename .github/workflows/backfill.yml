@@ -1,0 +1,70 @@
+name: Backfill the archive
+
+# Puts into the private archive runs a source still has from before the archive
+# began (pipeline/src/wxtrend/backfill.py), for a product archived in full. Made
+# for HRDPS: the MSC Datamart keeps about 30 days, and the archive starts at
+# 2026-12-27 00Z. By hand only. It never writes to the public bucket, and it
+# refuses runs still there, which the product's own job archives. Runs already
+# archived are skipped, so after a failure or the time limit, start it again
+# with the same dates. Archived files can't be changed or deleted (bucket lock),
+# so do a dry run of one run first.
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Product id, archived in full
+        required: true
+        type: choice
+        options: [hrdps]
+      first:
+        description: Oldest run, YYYYMMDDHH
+        required: true
+        type: string
+      last:
+        description: Newest run, YYYYMMDDHH
+        required: true
+        type: string
+      dry_run:
+        description: Fetch the runs but write nothing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backfill-${{ inputs.product }}
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    defaults:
+      run:
+        working-directory: pipeline
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: pipeline/uv.lock
+      # The product job's weights (product.yml), so they aren't built again
+      - uses: actions/cache@v6
+        with:
+          path: .cache/regrid
+          key: regrid-${{ inputs.product }}-${{ hashFiles('config/grids.json', 'pipeline/src/wxtrend/regrid.py') }}
+      - run: |
+          uv run --frozen wxtrend backfill --product "$PRODUCT" --from "$FIRST" --to "$LAST" --max-minutes 330 \
+            ${DRY_RUN:+--dry-run}
+        env:
+          PRODUCT: ${{ inputs.product }}
+          FIRST: ${{ inputs.first }}
+          LAST: ${{ inputs.last }}
+          DRY_RUN: ${{ inputs.dry_run && 'yes' || '' }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          ARCHIVE_ACCESS_KEY_ID: ${{ secrets.ARCHIVE_ACCESS_KEY_ID }}
+          ARCHIVE_SECRET_ACCESS_KEY: ${{ secrets.ARCHIVE_SECRET_ACCESS_KEY }}
+          ARCHIVE_BUCKET: runtorunwx-archive

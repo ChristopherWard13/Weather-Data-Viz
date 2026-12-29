@@ -354,6 +354,11 @@ What the workflows do:
   missing, so lateness costs freshness, never data.
 - **`freshness.yml`** runs daily and fails when any product is more than 12 hours past due, which
   gets GitHub to send an email. It covers the Worker itself stopping.
+- **`backfill.yml`** is started by hand. It runs `wxtrend backfill`, which puts into the archive runs
+  that a source still has but that left the public bucket before the archive began, for a product
+  archived in full (HRDPS: the MSC Datamart keeps about 30 days). It writes nothing to the public
+  bucket, skips runs already archived, and starts no new run after 5½ hours, so a long range is
+  finished by starting it again with the same dates.
 - **`storage.yml`** runs daily and fails when the public bucket or the archive is over its budget
   (`pipeline.storage_budget_gb` in `config/site.json`), which also sends an email. The archive's
   budget is raised by hand as it grows; nothing is deleted.
